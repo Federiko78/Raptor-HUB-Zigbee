@@ -37,6 +37,8 @@ principale() {
   passo "Librerie"
   runuser -u "$UTENTE" -- "$CASA/casa/bin/pip" install --quiet --prefer-binary -r requirements.txt
 
+  install -m 0644 -o "$UTENTE" -g "$(id -gn "$UTENTE")" abilita-sistema.sh installa-zigbee.sh "$CASA/"
+
   passo "Pannello"
   if cmp -s casahub.py "$CASA/casahub.py"; then
     echo "Gia aggiornato."

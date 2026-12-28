@@ -52,13 +52,17 @@ Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in
 
 ## Aggiornamento
 
+**Dal pannello:** Manutenzione → **Cerca aggiornamento** → **Installa e riavvia**. La versione nuova viene presa direttamente da questo repository, controllata e installata. Serve che il repository sia pubblico.
+
+**Da PuTTY** (serve se cambiano anche le librerie o le funzioni di sistema):
+
 ```sh
 cd ~/Raptor-Hub && sudo bash update.sh
 ```
 
-Scarica l'ultima versione, controlla i file e riavvia il pannello. Se la versione nuova non parte, rimette quella di prima. **Non tocca** password, dispositivi, automazioni, allarme e consumi.
+Lo script scarica l'ultima versione, controlla i file e riavvia il pannello. Se la versione nuova non parte, rimette quella di prima. **Non tocca** password, dispositivi, automazioni, allarme e consumi.
 
-In alternativa si può copiare il nuovo `casahub.py` nella cartella `aggiornamento` e installarlo dal pannello, in Manutenzione. La versione è scritta in basso a destra nel pannello.
+La versione è scritta in basso a destra nel pannello.
 
 ## Dove stanno le cose
 

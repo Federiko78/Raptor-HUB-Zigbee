@@ -601,10 +601,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.22"
+VERSIONE = "0.2.23"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.23", [("nuovo", "Manutenzione: «Cerca aggiornamento» controlla direttamente su GitHub e installa da lì, senza copiare file")]),
     ("0.2.22", [("migliorato", "Il progetto si chiama Raptor Hub Zigbee; installazione da zero da GitHub")]),
     ("0.2.21", [("corretto", "\"Aggiornato … fa\" contava dall'ultimo riavvio e non dall'ultimo segnale vero del dispositivo Zigbee"),
                 ("nuovo", "Valvole: dopo 6 ore di silenzio la scheda dice NON RISPONDE"),
@@ -8521,6 +8522,61 @@ def cerca_nuovo():
     return max(trovati, key=lambda x: x[:2])[2:] if trovati else None
 
 
+ARCHIVIO = "Federiko78/Raptor-HUB---Zigbee"     # il progetto su GitHub da cui arrivano gli aggiornamenti
+# gli script che vanno accanto al programma, per chi li deve lanciare da PuTTY
+SCRIPT_DA_GITHUB = ("abilita-sistema.sh", "installa-zigbee.sh")
+
+
+def leggi_rete(indirizzo, accetta="*/*"):
+    richiesta = urllib.request.Request(indirizzo, headers={"User-Agent": "RaptorHub", "Accept": accetta})
+    with urllib.request.urlopen(richiesta, timeout=30) as risposta:
+        dati = risposta.read(8_000_001)
+    if len(dati) > 8_000_000:
+        raise ValueError("file troppo grande")
+    return dati
+
+
+def scarica_da_github():
+    """Se su GitHub c'e una versione piu nuova la mette in «aggiornamento», controllata. Ridice cosa non va."""
+    try:
+        try:        # tutti i file dalla stessa identica consegna, senza copie vecchie di passaggio
+            consegna = leggi_rete(f"https://api.github.com/repos/{ARCHIVIO}/commits/main",
+                                  "application/vnd.github.sha").decode().strip()
+        except OSError:
+            consegna = "main"
+        if not re.fullmatch(r"[0-9a-f]{40}", consegna):
+            consegna = "main"
+        base = f"https://raw.githubusercontent.com/{ARCHIVIO}/{consegna}/"
+        somme = dict(reversed(r.split(None, 1)) for r in leggi_rete(base + "SHA256SUMS").decode().splitlines() if r.strip())
+
+        def controllato(nome):
+            dati = leggi_rete(base + nome)
+            if hashlib.sha256(dati).hexdigest() != somme.get(nome):
+                raise ValueError(f"{nome} non corrisponde al suo controllo: riprova tra qualche minuto")
+            return dati
+
+        testo = controllato("casahub.py")
+        versione = leggi_versione(testo.decode("utf-8", "replace"))
+        if not versione:
+            raise ValueError("il file su GitHub non ha un numero di versione")
+        if numeri(versione) <= numeri(VERSIONE):
+            return ""
+        script = {nome: controllato(nome) for nome in SCRIPT_DA_GITHUB}
+        CARTELLA_AGGIORNAMENTO.mkdir(exist_ok=True)
+        for nome, dati in [*script.items()]:
+            (CARTELLA / nome).write_bytes(dati)
+        parziale = CARTELLA_AGGIORNAMENTO / ".scarico"
+        parziale.write_bytes(testo)
+        os.replace(parziale, CARTELLA_AGGIORNAMENTO / "casahub.py")
+        return ""
+    except urllib.error.HTTPError as e:
+        return f"GitHub ha risposto con un errore ({e.code}): il progetto è ancora pubblico?"
+    except OSError:
+        return "GitHub non è raggiungibile: controlla la connessione a Internet"
+    except ValueError as e:
+        return str(e)[:200]
+
+
 TIPI_NOVITA = ("nuovo", "migliorato", "corretto")
 
 
@@ -8539,9 +8595,10 @@ def leggi_novita(testo, da, a):
 
 
 @app.get("/api/aggiornamento")
-def api_aggiornamento():
+def api_aggiornamento(cerca: int = 0):
+    problema = scarica_da_github() if cerca else ""
     nuovo = cerca_nuovo()
-    return {"attuale": VERSIONE, "nuova": nuovo[1] if nuovo else None,
+    return {"rete": problema, "attuale": VERSIONE, "nuova": nuovo[1] if nuovo else None,
             "file": str(nuovo[0]) if nuovo else "", "cartella": str(CARTELLA),
             "novita": leggi_novita(nuovo[2].decode("utf-8", "replace"), VERSIONE, nuovo[1]) if nuovo else []}
 
@@ -12504,8 +12561,8 @@ function riquadroAggiornamento(){
   };
   const gira = (b, testo) => {b.disabled = true; b.replaceChildren(el("span","","gira"), testo)};
   const installa = bottone("Installa e riavvia","giallo",async()=>{
-    info = await fetch("/api/aggiornamento",{cache:"no-store"}).then(x=>x.json()).catch(()=>null);
-    if(!info || !info.nuova){niente(info ? "Nessuna versione più nuova della "+info.attuale+"." : "Sistema non raggiungibile"); return}
+    info = await fetch("/api/aggiornamento?cerca=1",{cache:"no-store"}).then(x=>x.json()).catch(()=>null);
+    if(!info || !info.nuova){niente(info ? info.rete || "Nessuna versione più nuova della "+info.attuale+"." : "Sistema non raggiungibile"); return}
     // chi preme subito "Installa" vede prima cosa cambia; al secondo tocco si installa
     if(info.novita && info.novita.length && mostrata!==info.nuova){trovato(info); return}
     if(!await finestrella({titolo:"Aggiornamento", ok:"Installa",
@@ -12527,11 +12584,11 @@ function riquadroAggiornamento(){
   });
   const cerca = bottone("Cerca aggiornamento","",async()=>{
     gira(cerca,"Sto cercando...");
-    niente("Sto cercando l'aggiornamento...");
+    niente("Sto cercando l'aggiornamento su GitHub...");
     try{
-      [info] = await Promise.all([fetch("/api/aggiornamento").then(x=>x.json()), attendi(1200)]);
+      [info] = await Promise.all([fetch("/api/aggiornamento?cerca=1",{cache:"no-store"}).then(x=>x.json()), attendi(1200)]);
       if(info.nuova) trovato(info);
-      else niente("Nessuna versione più nuova della "+info.attuale+".");
+      else niente(info.rete || "Hai già l'ultima versione, la "+info.attuale+".");
     }catch(e){niente("Sistema non raggiungibile")}
     cerca.replaceChildren("Cerca aggiornamento"); cerca.disabled = false;
   });
@@ -12542,7 +12599,7 @@ function riquadroAggiornamento(){
 }
 function daAbilitare(){
   const r = el("div","","riquadro");
-  r.append(el("h3","Prima abilita queste impostazioni"), el("div","Si fa una volta sola. Copia abilita-sistema.sh in /home/admin, poi in PuTTY scrivi:"),
+  r.append(el("h3","Prima abilita queste impostazioni"), el("div","Si fa una volta sola. In PuTTY scrivi:"),
     el("pre","cd /home/admin && sudo bash abilita-sistema.sh"));
   return r;
 }

@@ -43,6 +43,8 @@ else
   install -m 0644 -o "$UTENTE" -g "$GRUPPO" "$QUI/casahub.py" "$CASA/casahub.py"
 fi
 install -d -o "$UTENTE" -g "$GRUPPO" "$CASA/aggiornamento"
+# gli script che il pannello dice di lanciare da PuTTY
+install -m 0644 -o "$UTENTE" -g "$GRUPPO" "$QUI/abilita-sistema.sh" "$QUI/installa-zigbee.sh" "$CASA/"
 
 cat > /etc/systemd/system/casahub.service <<SERVIZIO
 [Unit]
