@@ -35,7 +35,7 @@ Inserisci la microSD e la **ConBee II**, accendi e aspetta un paio di minuti. Tr
 Con il tuo utente, non come root:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Federiko78/Raptor-HUB---Zigbee/main/bootstrap.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/Federiko78/Raptor-HUB-Zigbee/main/bootstrap.sh | sudo sh
 ```
 
 Sul 3B+ la compilazione di Zigbee2MQTT può richiedere **30 minuti o più**: non chiudere PuTTY. Se la ConBee II non è inserita, il pannello si installa lo stesso; la parte Zigbee si aggiunge dopo:

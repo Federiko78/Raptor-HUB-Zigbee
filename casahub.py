@@ -8522,7 +8522,7 @@ def cerca_nuovo():
     return max(trovati, key=lambda x: x[:2])[2:] if trovati else None
 
 
-ARCHIVIO = "Federiko78/Raptor-HUB---Zigbee"     # il progetto su GitHub da cui arrivano gli aggiornamenti
+ARCHIVIO = "Federiko78/Raptor-HUB-Zigbee"     # il progetto su GitHub da cui arrivano gli aggiornamenti
 # gli script che vanno accanto al programma, per chi li deve lanciare da PuTTY
 SCRIPT_DA_GITHUB = ("abilita-sistema.sh", "installa-zigbee.sh")
 

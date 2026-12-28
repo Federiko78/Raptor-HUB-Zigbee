@@ -3,7 +3,7 @@
 # (Raspberry Pi OS Lite, collegato a Internet).
 #
 # Con il tuo utente (non root), da PuTTY:
-#   curl -fsSL https://raw.githubusercontent.com/Federiko78/Raptor-HUB---Zigbee/main/bootstrap.sh | sudo sh
+#   curl -fsSL https://raw.githubusercontent.com/Federiko78/Raptor-HUB-Zigbee/main/bootstrap.sh | sudo sh
 #
 # Installa git, scarica il progetto in ~/Raptor-Hub e lancia install.sh. Si puo rilanciare.
 # Variabili facoltative:  RAPTOR_BRANCH (predefinito: main)   RAPTOR_REPO
@@ -14,7 +14,7 @@ set -eu
 die() { printf '\nERRORE: %s\n' "$*" >&2; exit 1; }
 
 main() {
-  REPO=${RAPTOR_REPO:-https://github.com/Federiko78/Raptor-HUB---Zigbee.git}
+  REPO=${RAPTOR_REPO:-https://github.com/Federiko78/Raptor-HUB-Zigbee.git}
   BRANCH=${RAPTOR_BRANCH:-main}
   [ "$(id -u)" -eq 0 ] || die 'Lancialo con sudo:  curl ... | sudo sh'
   UTENTE=${SUDO_USER:-}
