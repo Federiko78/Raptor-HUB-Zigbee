@@ -1,0 +1,8 @@
+# dati e chiavi di un impianto: non vanno mai nel repository
+*.json
+*.db
+*.csv
+*.casahub
+aggiornamento/
+__pycache__/
+*.prima

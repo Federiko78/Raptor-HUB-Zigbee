@@ -1,0 +1,87 @@
+# Raptor Hub Zigbee
+
+Pannello di casa per **Raspberry Pi**: dispositivi **Zigbee** (chiavetta ConBee II con Zigbee2MQTT), **Tuya** e **Shelly** in un'unica pagina web, usabile da PC, telefono e touchscreen HDMI.
+
+> Stato: in sviluppo attivo, provato su Raspberry Pi 3B+ con Raspberry Pi OS Lite (Trixie).
+
+## Cosa fa
+
+- Luci, prese, relè, sensori, contatti, movimento, vibrazione e tasti senza fili.
+- **Termostato** a stanze con fasce orarie, valvole termostatiche e comando caldaia.
+- **Automazioni** e **scenari**, anche con alba e tramonto.
+- **Allarme** con ritardi, PIN, sirena e avvisi su telefono (Telegram, ntfy, email).
+- **Consumi** con Shelly EM: grafici, storico e file CSV.
+- Schermo **touch HDMI** a tutto schermo, con salvaschermo.
+- Registro eventi, backup cifrato (anche su chiavetta USB), accesso da fuori casa con Tailscale.
+
+## Installazione
+
+Serve:
+
+- un **Raspberry Pi 3B+** o superiore, microSD da 16 GB o più;
+- la chiavetta **ConBee II** (per lo Zigbee);
+- una rete con accesso a Internet.
+
+### 1. Sistema operativo
+
+Con **Raspberry Pi Imager** scrivi **Raspberry Pi OS Lite (Trixie)**. Nelle impostazioni dell'Imager scegli nome utente e password (per esempio utente `admin`), attiva **SSH** e, se serve, il Wi-Fi.
+
+### 2. Primo avvio
+
+Inserisci la microSD e la **ConBee II**, accendi e aspetta un paio di minuti. Trova l'indirizzo del Raspberry nell'elenco dei dispositivi del router e collegati con **PuTTY**.
+
+### 3. Installazione (un solo comando)
+
+Con il tuo utente, non come root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Federiko78/Raptor-HUB---Zigbee/main/bootstrap.sh | sudo sh
+```
+
+Sul 3B+ la compilazione di Zigbee2MQTT può richiedere **30 minuti o più**: non chiudere PuTTY. Se la ConBee II non è inserita, il pannello si installa lo stesso; la parte Zigbee si aggiunge dopo:
+
+```sh
+cd ~/Raptor-Hub && sudo bash installa-zigbee.sh
+```
+
+### 4. Primo accesso
+
+Apri `http://IP-DEL-RASPBERRY:60000` e scegli la password del pannello (almeno 6 caratteri). I dispositivi Zigbee si aggiungono dalla Dashboard con **Aggiungi Zigbee**.
+
+Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in **Impostazioni → Schermo HDMI**.
+
+## Aggiornamento
+
+```sh
+cd ~/Raptor-Hub && sudo bash update.sh
+```
+
+Scarica l'ultima versione, controlla i file e riavvia il pannello. Se la versione nuova non parte, rimette quella di prima. **Non tocca** password, dispositivi, automazioni, allarme e consumi.
+
+In alternativa si può copiare il nuovo `casahub.py` nella cartella `aggiornamento` e installarlo dal pannello, in Manutenzione. La versione è scritta in basso a destra nel pannello.
+
+## Dove stanno le cose
+
+| Cosa | Dove |
+|---|---|
+| Pannello | `~/casahub.py`, servizio `casahub` |
+| Dati e impostazioni | file `.json` nella stessa cartella |
+| Progetto scaricato | `~/Raptor-Hub` |
+| Zigbee2MQTT | `/opt/zigbee2mqtt`, porta 8080 |
+
+## Sicurezza
+
+- **Non aprire sul router le porte 60000 e 8080.** Da fuori casa usa la VPN (Tailscale), dal pannello.
+- L'allarme **non è un impianto certificato**.
+- Per collegare relè e interruttori alla rete elettrica, togli prima corrente dal quadro.
+- Non caricare mai su GitHub i file di un impianto (`*.json`, backup): contengono chiavi e password.
+
+## Licenza
+
+Nessuna licenza, per scelta: il codice è visibile ma senza licenza non è concesso a terzi di copiarlo, modificarlo o riusarlo. I componenti di terze parti sono in [`LICENZE-TERZE.md`](LICENZE-TERZE.md).
+
+Se modifichi un file del progetto, rigenera `SHA256SUMS`, altrimenti l'installazione si ferma al controllo:
+
+```sh
+sha256sum casahub.py abilita-sistema.sh installa-zigbee.sh install.sh update.sh bootstrap.sh requirements.txt > SHA256SUMS
+```
