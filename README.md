@@ -11,7 +11,7 @@ Pannello di casa per **Raspberry Pi**: dispositivi **Zigbee** (chiavetta ConBee 
 - **Automazioni** e **scenari**, anche con alba e tramonto.
 - **Allarme** con ritardi, PIN, sirena e avvisi su telefono (Telegram, ntfy, email).
 - **Consumi** con Shelly EM: grafici, storico e file CSV.
-- Schermo **touch HDMI** a tutto schermo, con salvaschermo.
+- Schermo **touch HDMI** a tutto schermo, con salvaschermo: anche l'orologio con le stanze in basso, che si accendono e spengono con un tocco.
 - Registro eventi, backup cifrato (anche su chiavetta USB), accesso da fuori casa con Tailscale.
 
 ## Installazione
