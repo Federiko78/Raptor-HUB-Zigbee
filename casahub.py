@@ -601,10 +601,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.24"
+VERSIONE = "0.2.25"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.25", [("nuovo", "Screensaver \"Orologio e termostati\": sulla stanza accesa dal monitor scorre il tempo che rimane, in minuti e secondi"),
+                ("corretto", "I sensori di sola temperatura che dichiarano \"Umidità 100%\" non la mostrano più")]),
     ("0.2.24", [("nuovo", "Schermo HDMI: nuovo screensaver \"Orologio e termostati\", con l'orologio grande e fino a 6 stanze tutte in basso"),
                 ("nuovo", "Toccando una stanza sullo screensaver la accendi (diventa arancione) e toccandola di nuovo la spegni"),
                 ("nuovo", "In Aspetto e screensaver scegli le stanze, il loro ordine e cosa fa il tocco: Scalda, Scenario o Niente")]),
@@ -828,6 +830,24 @@ def leggi_json(percorso, vuoto):
         return vuoto
 
 
+FILE_UMIDITA = CARTELLA / "umidita.json"    # sensori che un'umidita vera l'hanno mandata almeno una volta
+umidita_vere = set(leggi_json(FILE_UMIDITA, []))
+
+
+def umidita_finta(ident, percento):
+    """Certi sensori di sola temperatura dichiarano anche l'umidita e mandano sempre 100: non e una misura.
+    Chi ha mandato almeno una volta un valore piu basso ce l'ha davvero, e il suo 100 vale."""
+    if percento >= 100:
+        return ident not in umidita_vere
+    if ident not in umidita_vere:
+        umidita_vere.add(ident)
+        try:
+            FILE_UMIDITA.write_text(json.dumps(sorted(umidita_vere)), encoding="utf-8")
+        except OSError as e:
+            print("Umidita, elenco non salvato:", e, flush=True)
+    return False
+
+
 def aggiorna_stato(ident, dati):
     """Registra una risposta di tinytuya."""
     if not dati:
@@ -955,6 +975,8 @@ def condizioni(d, rete):
             nome, unita = MISURE.get(codice, ("Batteria", "%"))
             scala = extra.get("scale", 0)
             unita = extra.get("unit") or unita
+            if codice in CODICI_UMIDITA and umidita_finta(d["id"], valore / 10 ** scala):
+                continue
             voci.append({"dp": dp, "tipo": "numero", "nome": nome, "scala": scala, "unita": unita,
                          "opzioni": [[">", "sale sopra"], ["<", "scende sotto"]],
                          "ora": f"{round(valore / 10 ** scala, 2)} {unita}"})
@@ -3667,6 +3689,8 @@ def scheda(d, genitori, rete):
                 extra = json.loads(extra)
             etichetta, unita = MISURE[codice]
             numero = round(valore / 10 ** extra.get("scale", 0), 2)
+            if codice in CODICI_UMIDITA and umidita_finta(d["id"], numero):
+                continue
             misure.append(f"{etichetta}: {numero} {extra.get('unit') or unita}")
     if "shelly" in d:
         pinze = sorted((k[1], v) for k, v in list(adesso_energia.items()) if k[0] == d["id"])
@@ -3831,7 +3855,7 @@ def letture(ident):
         numero = round(valore / 10 ** valori_mappa(info).get("scale", 0), 1)
         if info.get("code") in CODICI_TEMPERATURA:
             temp = numero
-        elif info.get("code") in CODICI_UMIDITA:
+        elif info.get("code") in CODICI_UMIDITA and not umidita_finta(ident, numero):
             umidita = numero
     # dopo un riavvio i sensori Zigbee a pila tacciono a lungo: la loro ultima lettura vale ancora (se recente).
     # Quelle salvate di Zigbee2MQTT arrivano dalla chiavetta; quelle Tuya possono essere vecchie: si aspetta.
@@ -7034,23 +7058,24 @@ def carte_stanze():
     st, ora = stato_termostato(), time.time()
     zone = {z["id"]: z for z in termostato["zone"]}
 
-    def carta(z, ident, nome, sensore, fiamma, acceso, riscalda):
+    def carta(z, ident, nome, sensore, fiamma, vera, riscalda):
         return {"id": ident, "nome": nome, "sensore": sensore, "temp": z.get("temp") if z.get("buono", True) else None,
-                "umidita": z.get("umidita") if z.get("buono", True) else None, "fiamma": bool(fiamma), "acceso": acceso,
+                "umidita": z.get("umidita") if z.get("buono", True) else None, "fiamma": bool(fiamma), "acceso": acceso_dal_tocco(vera, ora),
+                "resta": round(vera["tocco"]["fino"] - ora, 2) if acceso_dal_tocco(vera, ora) else None,
                 "puo_scaldare": riscalda}
 
     if st["centralizzato"]:                     # comanda Casa: una scheda sola, col sensore di riferimento
         casa = st["casa"]
         rif = next((z for z in st["zone"] if z.get("centrale")), None) or (st["zone"] or [{}])[0]
         dati = {"temp": rif.get("temp"), "umidita": rif.get("umidita"), "buono": rif.get("buono", False)}
-        return [carta(dati, "casa", "Casa", "", casa["fiamma"], acceso_dal_tocco(termostato["casa"], ora), bool(st["zone"]))]
+        return [carta(dati, "casa", "Casa", "", casa["fiamma"], termostato["casa"], bool(st["zone"]))]
     carte = []
     for z in st["zone"]:
         vera = zone[z["id"]]
-        carte.append(carta(z, z["id"], z["nome"], z["sensore"], z["fiamma"], acceso_dal_tocco(vera, ora),
+        carte.append(carta(z, z["id"], z["nome"], z["sensore"], z["fiamma"], vera,
                            bool(vera.get("chiama", True) or vera["rele"] or vera.get("testine"))))
     for z in st["liberi"]:                      # sensori senza stanza: si vedono, ma non hanno niente da accendere
-        carte.append(carta(z, z["id"], nome_stanza(z["nome"]), z["sensore"], False, False, False))
+        carte.append(carta(z, z["id"], nome_stanza(z["nome"]), z["sensore"], False, {}, False))
     return carte
 
 
@@ -7713,9 +7738,9 @@ SCHERMO_EXTRA = r"""<style>
  /* orologio e termostati: l'ora grande, le stanze tutte in basso su una riga, senza cornici.
     --u e un punto del disegno su 1920x1080 */
  #riposo.casa{background:#070a12;font-family:"Casa Monitor",Inter,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
- #riposo.casa .zona-ora{bottom:calc(var(--u)*300)} #riposo.casa b{font-weight:200;color:#c2cbdf;letter-spacing:calc(var(--u)*-10);line-height:.95}
+ #riposo.casa .zona-ora{bottom:calc(var(--u)*335)} #riposo.casa b{font-weight:200;color:#c2cbdf;letter-spacing:calc(var(--u)*-10);line-height:.95}
  #riposo.casa .zona-ora span{color:#8a96b3;font-weight:300;text-transform:none;display:block} #riposo.casa .zona-ora span::first-letter{text-transform:uppercase}
- #riposo .stanze{position:absolute;left:calc(var(--u)*70);right:calc(var(--u)*70);bottom:calc(var(--u)*36);height:calc(var(--u)*240);display:flex;flex-direction:row;align-items:stretch;gap:calc(var(--u)*40)}
+ #riposo .stanze{position:absolute;left:calc(var(--u)*70);right:calc(var(--u)*70);bottom:calc(var(--u)*30);height:calc(var(--u)*290);display:flex;flex-direction:row;align-items:stretch;gap:calc(var(--u)*40)}
  #riposo .stanze[hidden]{display:none}
  #riposo .stanze button{flex:1 1 0;min-width:0;min-height:0;margin:0;padding:calc(var(--u)*24) calc(var(--u)*8) 0;border:0;border-top:calc(var(--u)*6) solid #212b47;border-radius:0;box-shadow:none;background:transparent;color:#b7c1da;font:inherit;display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*6)}
  #riposo .stanze button.si{border-top-color:#e07a1c;background:linear-gradient(180deg,rgba(158,74,14,.85),rgba(100,42,6,.25));color:#fff1e3}
@@ -7724,12 +7749,13 @@ SCHERMO_EXTRA = r"""<style>
  #riposo .stanze .nome{font-size:calc(var(--u)*34);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  #riposo .stanze .gradi{font-size:calc(var(--u)*96);font-weight:200;line-height:1.05}
  #riposo .stanze .um{font-size:calc(var(--u)*27);font-weight:500;color:#8591b0;height:1.3em} #riposo .stanze button.si .um{color:#ffd9b5}
- #riposo .stanze svg{flex:none;width:calc(var(--u)*28);height:calc(var(--u)*35)}
+ #riposo .stanze .resta{font-size:calc(var(--u)*40);font-weight:600;color:#ffd9b5;height:1.2em}
+#riposo .stanze svg{flex:none;width:calc(var(--u)*28);height:calc(var(--u)*35)}
  #riposo .stanze svg .fuori{fill:none;stroke:#4a577c;stroke-width:2} #riposo .stanze svg .dentro{fill:none}
  #riposo .stanze .accesa svg .fuori{fill:#ffa03c;stroke:none} #riposo .stanze .accesa svg .dentro{fill:#ffd66b}
  #riposo .stanze.tante{gap:calc(var(--u)*22)} #riposo .stanze.tante .nome{font-size:calc(var(--u)*28)}
- #riposo .stanze.tante .gradi{font-size:calc(var(--u)*80)} #riposo .stanze.tante .um{font-size:calc(var(--u)*23)}
- #riposo .detto{position:absolute;left:50%;bottom:calc(var(--u)*296);transform:translateX(-50%);margin:0;max-width:90%;padding:calc(var(--u)*14) calc(var(--u)*30);border-radius:999px;background:#1d2946;color:#eef3fd;font-size:calc(var(--u)*30);font-weight:700;white-space:nowrap}
+ #riposo .stanze.tante .gradi{font-size:calc(var(--u)*80)} #riposo .stanze.tante .um{font-size:calc(var(--u)*23)} #riposo .stanze.tante .resta{font-size:calc(var(--u)*35)}
+ #riposo .detto{position:absolute;left:50%;bottom:calc(var(--u)*340);transform:translateX(-50%);margin:0;max-width:90%;padding:calc(var(--u)*14) calc(var(--u)*30);border-radius:999px;background:#1d2946;color:#eef3fd;font-size:calc(var(--u)*30);font-weight:700;white-space:nowrap}
  #riposo .detto[hidden]{display:none}
  #rotella{position:fixed;top:8px;right:10px;z-index:25;width:58px;height:58px;display:flex;align-items:center;justify-content:center;border-radius:14px;border:2px solid var(--linea);background:var(--card);color:var(--testo);padding:0}
  html[data-tocco] header{padding-right:76px}
@@ -7854,7 +7880,7 @@ SCHERMO_EXTRA = r"""<style>
         const b = el("button"), capo = el("span","","capo"), fiamma = el("span"); b.type = "button"; b.dataset.id = x.id;
         fiamma.innerHTML = FIAMMELLA;
         capo.append(el("span",x.nome,"nome"), fiamma.firstChild);
-        b.append(capo, el("span","","gradi"), el("span","","um"));
+        b.append(capo, el("span","","gradi"), el("span","","um"), el("span","","resta"));
         b.onclick = e => {e.stopPropagation(); tocca(x.id)};
         return b;
       }));
@@ -7868,7 +7894,23 @@ SCHERMO_EXTRA = r"""<style>
       if(b.children[2].textContent!==um) b.children[2].textContent = um;
       b.setAttribute("aria-pressed", !!si); b.setAttribute("aria-label", x.nome+" "+gradi_+(x.fiamma ? ", riscaldamento acceso" : ""));
     });
+    conta();
   };
+  // il tempo che rimane: l'ora di fine si fissa quando arriva il dato, poi scorre da sola
+  const arrivate = lista => lista.map(x=>(x.fine = x.resta ? Date.now()+x.resta*1000 : null, x));
+  const due = n => String(n).padStart(2,"0");
+  const conta = () => stanze.forEach((x,n)=>{
+    const b = carte.children[n];
+    if(!b) return;
+    let testo = "";
+    if(x.acceso && x.fine){
+      const s = Math.ceil((x.fine-Date.now())/1000);
+      if(s>0) testo = (s>=3600 ? Math.floor(s/3600)+":"+due(Math.floor(s/60)%60) : Math.floor(s/60))+":"+due(s%60);
+      else{x.acceso = false; x.fine = null; b.classList.remove("si"); b.setAttribute("aria-pressed", false)}    // scaduto
+    }
+    if(b.children[3].textContent!==testo) b.children[3].textContent = testo;
+  });
+  setInterval(()=>{if(!riposo.hidden && !carte.hidden) conta()},200);
   const tocca = async id => {
     const x = stanze.find(y=>y.id===id);
     if(!x || x.azione==="niente" || inCorso[id]) return;
@@ -7877,7 +7919,7 @@ SCHERMO_EXTRA = r"""<style>
     disegnaStanze();
     try{
       const r = await invia("/api/schermo/tocco",{id}), j = await r.json().catch(()=>({}));
-      if(r.ok){stanze = j.stanze; if(j.messaggio) avvisa(j.messaggio)}
+      if(r.ok){stanze = arrivate(j.stanze); if(j.messaggio) avvisa(j.messaggio)}
       else{delete lampi[id]; if(x.azione==="scalda") x.acceso = !x.acceso; avvisa(typeof j.detail==="string" ? j.detail : "Non riuscito")}
     }catch(e){delete lampi[id]; if(x.azione==="scalda") x.acceso = !x.acceso; avvisa("La Raspberry non risponde")}
     delete inCorso[id]; disegnaStanze();
@@ -8172,7 +8214,7 @@ SCHERMO_EXTRA = r"""<style>
       const j = await (await fetch("/api/schermo?l="+innerWidth+"&a="+innerHeight+(toccato?"&t=1":""),{cache:"no-store"})).json();
       if(versione && j.versione!==versione){location.reload(); return}      // Raptor Hub aggiornato
       versione = j.versione; conf = j.conf; notte = j.notte; gradi = j.temperature||[];
-      if(!Object.keys(inCorso).length) stanze = j.stanze||[];
+      if(!Object.keys(inCorso).length) stanze = arrivate(j.stanze||[]);
       if((j.foto||[]).join()!==scatti.join()){scatti = j.foto||[]; quale = -1}
       misura();
       disegnaBarra();
