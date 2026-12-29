@@ -741,10 +741,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.29"
+VERSIONE = "0.2.30"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.30", [("corretto", "Sul monitor e sull'app il click suona solo quando premi davvero un tasto: non più scorrendo le schede o toccando i gradi"),
+                ("migliorato", "Spostando il pallino del termostato si sente uno scatto a ogni mezzo grado"),
+                ("migliorato", "App Android: lo screensaver non si chiude più scorrendo il dito; per entrare si tiene premuto un secondo e mezzo"),
+                ("corretto", "App in verticale: la rotellina scorre con la pagina e non copre più i tasti delle stanze"),
+                ("nuovo", "App Android 1.2: icona con l'occhio del rapace, schermate in grafica Raptor Hub e impostazioni senza l'indirizzo")]),
     ("0.2.29", [("corretto", "Su telefono e tablet le scritte non escono più dai tasti: se non ci stanno si rimpiccioliscono"),
                 ("corretto", "La rotellina non copre più Antigelo né gli altri riquadri"),
                 ("corretto", "Con 5 o più stanze il telefono in verticale ne mostra una per riga, non più due strette")]),
@@ -8017,11 +8022,23 @@ window.raptorClick = window.raptorClick || (()=>{
   };
   const api = {nomi: SUONI.map(x=>x[0]), suona, suonati: 0,
     TASTI: "button,a[href],label,select,input[type=checkbox],input[type=radio],input[type=range],[role=button],[role=switch],[role=slider]"};
-  // sul monitor suona ogni tocco su un tasto; "scelta" dice se e con che click
-  api.ascolta = scelta => addEventListener("pointerdown", e=>{
-    const c = scelta();
-    if(c && c.suono && e.target instanceof Element && e.target.closest(api.TASTI)) suona(c.click, c.volume);
-  }, {capture:true, passive:true});
+  // sul monitor suona un tasto premuto davvero (non uno sfiorato scorrendo); "scelta" dice se e con che click
+  api.tic = () => {};
+  api.muta = () => false;            // vero quando un tocco non deve contare (si e appena usciti dallo screensaver)
+  api.ascolta = scelta => {
+    let giu = null, ultimo = 0;
+    api.tic = () => {const c = scelta(); if(c && c.suono) suona(c.click, c.volume)};
+    const premuto = e => {
+      const t = e.isTrusted && e.target instanceof Element && e.target.closest(api.TASTI);
+      if(!t || api.muta() || t.closest("[role=slider]")) return;          // la manopola suona solo quando il pallino si muove
+      if(e.type==="click" && giu && e.detail && Math.hypot(e.clientX-giu[0], e.clientY-giu[1])>12) return;
+      if(Date.now()-ultimo<80) return;
+      ultimo = Date.now(); api.tic();
+    };
+    addEventListener("pointerdown", e=>{giu = [e.clientX, e.clientY]}, {capture:true, passive:true});
+    addEventListener("click", premuto, {capture:true, passive:true});
+    addEventListener("change", e=>{if(e.target instanceof Element && e.target.matches("input[type=range],select")) premuto(e)}, {capture:true, passive:true});
+  };
   return api;
 })();
 """
@@ -8064,6 +8081,12 @@ SCHERMO_EXTRA = r"""<style>
  #riposo{position:fixed;inset:0;z-index:90;background:#0b0d10;color:#8e949d;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:Inter,"Segoe UI",system-ui,sans-serif}
  #riposo div{display:flex;flex-direction:column;align-items:center} #riposo b{font-weight:300;line-height:1;font-variant-numeric:tabular-nums;color:#a3a9b2} #riposo span{text-transform:capitalize;letter-spacing:1px}
  #riposo.nero{background:#000}
+ #riposo .come{position:absolute;left:50%;top:22px;transform:translateX(-50%);z-index:3;margin:0;width:max-content;max-width:92vw;padding:10px 20px;border-radius:999px;background:#1d2943;color:#eef3fd;font-size:16px;font-weight:700;text-align:center}
+ #riposo .tenuto{position:absolute;z-index:4;width:130px;height:130px;margin:-65px 0 0 -65px;pointer-events:none}
+ #riposo .tenuto svg{width:100%;height:100%;transform:rotate(-90deg)} #riposo .tenuto circle{fill:none;stroke:rgba(150,175,235,.22);stroke-width:7}
+ #riposo .tenuto .pieno{stroke:#ffc857;stroke-linecap:round;stroke-dasharray:277;stroke-dashoffset:277;animation:tieni 1.5s linear forwards}
+ @keyframes tieni{to{stroke-dashoffset:0}}
+ #riposo .come[hidden],#riposo .tenuto[hidden]{display:none}
  /* zone fisse: niente si sposta o cambia misura quando cambiano l'ora o una temperatura */
  #riposo>div.quadrante{position:absolute;inset:0;pointer-events:none}
  #riposo .zona-ora{position:absolute;left:0;right:0;top:0;bottom:0;justify-content:center;white-space:nowrap}
@@ -8515,7 +8538,7 @@ SCHERMO_EXTRA = r"""<style>
     if(!da) return;
     const t = e.changedTouches[0], dx = t.clientX-da.x, dy = t.clientY-da.y;
     if(da.riposo){        // sul salvaschermo anche una strisciata lo toglie soltanto (il tocco semplice lo fa gia)
-      if(Math.hypot(dx,dy)>=Math.max(60, innerWidth*.08)) riposo.onclick();
+      if(!nellApp && Math.hypot(dx,dy)>=Math.max(60, innerWidth*.08)) riposo.onclick();
       return;
     }
     if(da.asse==="p"){      // una riga alla volta: oltre un settimo dello schermo, o con un colpetto
@@ -8569,10 +8592,39 @@ SCHERMO_EXTRA = r"""<style>
     addEventListener(tipo, topo, {capture:true, passive:false});
   // il primo tocco sul salvaschermo lo toglie soltanto: non preme quello che c'e sotto
   for(const tipo of ["pointerdown","scroll","touchmove"]) addEventListener(tipo, e=>{if(e.target!==riposo && !riposo.contains(e.target) && e.target!==buio) ultimoTocco = Date.now()}, {capture:true, passive:true});
-  riposo.onclick = () => {
+  const risveglia = () => {
     ultimoTocco = Date.now(); riposo.hidden = true;
     if(ripasso && conf){ripasso = 0; mostra(conf.sezioni[0])}       // svegliato durante il ripasso: subito la prima scheda
   };
+  // nell'app il gesto che mostra i tasti di Android non deve chiudere lo screensaver: si tiene premuto
+  const nellApp = document.documentElement.hasAttribute("data-app");
+  let suggerisci = () => {};
+  riposo.onclick = () => nellApp ? suggerisci() : risveglia();
+  if(nellApp){
+    const come = el("p","Tieni premuto per entrare","come"), cerchio = el("div","","tenuto");
+    cerchio.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><circle class="pieno" cx="50" cy="50" r="44"/></svg>';
+    come.hidden = cerchio.hidden = true; riposo.append(come, cerchio);
+    let attesa = null, da = null, viaCome = null, fermaClick = 0, entrato = false;
+    const molla = () => {clearTimeout(attesa); attesa = da = null; cerchio.hidden = true};
+    suggerisci = () => {come.hidden = false; clearTimeout(viaCome); viaCome = setTimeout(()=>come.hidden = true, 3000)};
+    riposo.addEventListener("pointerdown", e=>{
+      molla();
+      if(!e.isPrimary || e.target.closest(".stanze button")) return;      // le stanze si accendono con un tocco
+      da = [e.clientX, e.clientY];
+      cerchio.style.left = e.clientX/scala+"px"; cerchio.style.top = e.clientY/scala+"px"; cerchio.hidden = false;
+      attesa = setTimeout(()=>{
+        molla(); come.hidden = true; entrato = true; fermaClick = Date.now()+60000;
+        risveglia(); mostra(conf.sezioni[0]); scrollTo(0,0);       // in cima, dove c'e la rotellina
+      }, 1500);
+    });
+    addEventListener("pointermove", e=>{if(da && Math.hypot(e.clientX-da[0], e.clientY-da[1])>24) molla()}, {capture:true, passive:true});
+    const alzato = () => {molla(); if(entrato){entrato = false; fermaClick = Date.now()+400}};
+    for(const tipo of ["pointerup","pointercancel"]) addEventListener(tipo, alzato, {capture:true, passive:true});
+    // il dito che si alza dopo essere entrati non deve premere cio che ora c'e sotto (ne suonare)
+    if(window.raptorClick) raptorClick.muta = ()=>Date.now()<fermaClick;
+    addEventListener("click", e=>{if(Date.now()<fermaClick){e.preventDefault(); e.stopImmediatePropagation()}}, {capture:true});
+    addEventListener("pointerdown", ()=>{if(!entrato) fermaClick = 0}, {capture:true, passive:true});
+  }
   buio.onclick = () => {if(conf && conf.attivo){sveglio = Date.now(); ultimoTocco = Date.now(); buio.hidden = true}};
   let notte = false, ripasso = 0, ripassato = 0;
   const ripassa = async () => {
@@ -8684,6 +8736,7 @@ APP_SCHERMO = r"""<style>
   html[data-app] #zone .zona{gap:3px;padding:8px} html[data-app] #zone .zona .capo{min-height:44px}
   html[data-app] #zone .frecce .btn{width:46px;height:46px;min-width:46px;min-height:46px}
  }
+ @media (max-width:720px) and (orientation:portrait){html[data-app] #rotella{position:absolute}}      /* scorre con l'intestazione, non copre le schede */
  dialog.menu-app{width:min(340px,92vw);text-align:center} dialog.menu-app .btn{display:block;width:100%;margin:10px 0 0;min-height:56px}
  #persa{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:120;width:max-content;max-width:92vw;padding:12px 18px;border-radius:14px;background:#5a1620;color:#fff;font-weight:700;text-align:center}
  #persa[hidden]{display:none}
@@ -8701,7 +8754,7 @@ APP_SCHERMO = r"""<style>
     document.body.append(d); d.showModal();
   };
   // senza risposta si dice subito: i dati sullo schermo potrebbero essere vecchi
-  const persa = el("div","La Raspberry non risponde: controlla il Wi-Fi di casa"); persa.id = "persa"; persa.hidden = true; persa.setAttribute("role","alert");
+  const persa = el("div","La Raspberry non risponde: controlla il Wi-Fi di casa o Tailscale"); persa.id = "persa"; persa.hidden = true; persa.setAttribute("role","alert");
   document.body.append(persa);
   let mancate = 0;
   const prova = async () => {
@@ -12353,7 +12406,13 @@ function manopola(z){
     const r = s.getBoundingClientRect(), k = 300/r.width, [x,y] = punto(giro(v));
     return Math.hypot((cx-r.left)*k-x, (cy-r.top)*k-y) <= 34;
   };
-  const segui = a => {let q = (a-135+360)%360; if(q>270) q = q>315 ? 0 : 270; scegli(5+q/270*25)};
+  let scatto = null;       // il pallino scatta a ogni mezzo grado, come una manopola
+  const segui = a => {
+    let q = (a-135+360)%360; if(q>270) q = q>315 ? 0 : 270;
+    if(scatto===null) scatto = Math.floor(v*2);
+    scegli(5+q/270*25);
+    if(Math.floor(v*2)!==scatto){scatto = Math.floor(v*2); if(window.raptorClick) raptorClick.tic()}
+  };
   // solo il pallino ferma la pagina; tutto il resto della manopola scorre come sempre
   s.addEventListener("touchstart",e=>{if(sulPallino(e.touches[0].clientX,e.touches[0].clientY)) e.preventDefault()},{passive:false});
   s.onpointerdown = e => {
