@@ -601,10 +601,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.25"
+VERSIONE = "0.2.26"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.26", [("nuovo", "Zigbee: dai sensori di temperatura e umidità che la misurano, come l'Aqara WSDCGQ11LM, si legge anche la pressione"),
+                ("corretto", "Sui sensori Aqara e Xiaomi non compare più «Aggiorna almeno ogni», un'impostazione che non accettano")]),
     ("0.2.25", [("nuovo", "Screensaver \"Orologio e termostati\": sulla stanza accesa dal monitor scorre il tempo che rimane, in minuti e secondi"),
                 ("corretto", "I sensori di sola temperatura che dichiarano \"Umidità 100%\" non la mostrano più")]),
     ("0.2.24", [("nuovo", "Schermo HDMI: nuovo screensaver \"Orologio e termostati\", con l'orologio grande e fino a 6 stanze tutte in basso"),
@@ -802,6 +804,7 @@ MISURE = {
     "va_temperature": ("Temperatura", "°C"),
     "temp_current": ("Temperatura", "°C"),
     "va_humidity": ("Umidità", "%"),
+    "atmospheric_pressure": ("Pressione", "hPa"),
     "humidity_value": ("Umidità", "%"),
     "battery_percentage": ("Batteria", "%"),
 }
@@ -1600,7 +1603,7 @@ Z2M_NUMERI = {"temperature": (101, "va_temperature", 1), "local_temperature": (1
               "humidity": (103, "va_humidity", 1), "battery": (104, "battery_percentage", 0),
               "illuminance": (105, "illuminance", 0), "power": (106, "cur_power", 1),
               "voltage": (107, "cur_voltage", 1), "current": (108, "cur_current", 0),
-              "energy": (109, "total_forward_energy", 2),
+              "energy": (109, "total_forward_energy", 2), "pressure": (111, "atmospheric_pressure", 0),
               "current_heating_setpoint": (110, "temp_set", 1), "occupied_heating_setpoint": (110, "temp_set", 1)}
 # proprieta si/no -> (dp, codice, valore se vero, valore se falso)
 Z2M_SINO = {"contact": (121, "doorcontact_state", False, True), "tamper": (122, "temper_alarm", True, False),
@@ -2140,6 +2143,7 @@ def riga_z2m(x):
                     "altri": altri_comandi(definizione.get("exposes"),   # quelli del riscontro, se regolabili, restano comandi
                                            (set(leggi) - set(Z2M_RISCONTRO)) | {r[0] for r in scrivi.values()} | {"linkquality"}),
                     "rete_elettrica": x.get("power_source") != "Battery",
+                    "cadenza_fissa": str(x.get("model_id") or "").startswith("lumi."),
                     "ripetitore": x.get("type") == "Router"}}
 
 
@@ -3214,7 +3218,7 @@ def in_ritardo(d, eta):
 
 def voce_cadenza(d):
     codici = {i.get("code") for i in (d.get("mapping") or {}).values()}
-    if "z2m" not in d or "va_temperature" not in codici:
+    if "z2m" not in d or "va_temperature" not in codici or d["z2m"].get("cadenza_fissa"):
         return None
     scelta = leggi_json(FILE_CADENZA, {}).get(d["id"])
     aiuto = ("Più trasmette spesso, prima si scarica la pila." if not scelta else
