@@ -741,10 +741,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.28"
+VERSIONE = "0.2.29"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.29", [("corretto", "Su telefono e tablet le scritte non escono più dai tasti: se non ci stanno si rimpiccioliscono"),
+                ("corretto", "La rotellina non copre più Antigelo né gli altri riquadri"),
+                ("corretto", "Con 5 o più stanze il telefono in verticale ne mostra una per riga, non più due strette")]),
     ("0.2.28", [("nuovo", "App Android Raptor Hub: la vista del monitor a tutto schermo su telefono e tablet, in verticale e in orizzontale, con il Wi-Fi di casa"),
                 ("migliorato", "La vista del monitor si adatta agli schermi piccoli: tasti in basso con l'icona sopra la scritta e termostati più compatti")]),
     ("0.2.27", [("nuovo", "Monitor DSI: supportato il Waveshare 10,1 pollici, in verticale o in orizzontale, anche capovolto, con la luminosità"),
@@ -7197,7 +7200,7 @@ def con_tema_monitor(testo):
 def pagina_schermo_touch(richiesta: Request = None):
     """Il pannello come lo vede il monitor: solo termostato, energia e allarme, con tasti da dito."""
     app_ = da_app(richiesta)
-    testo = con_tema_monitor(vesti(PAGINA)).replace('<html lang="it" ', '<html lang="it" data-tocco data-app ' if app_ else '<html lang="it" data-tocco ', 1)
+    testo = con_tema_monitor(vesti(PAGINA)).replace('<html lang="it" ', '<html lang="it" data-tocco data-app="%s" ' % VERSIONE if app_ else '<html lang="it" data-tocco ', 1)
     extra = SCHERMO_EXTRA.replace("__CARATTERE__", CARATTERE_MONITOR) + (APP_SCHERMO if app_ else "")
     risposta = HTMLResponse(testo.replace("</body></html>", extra + "</body></html>"))
     if app_:
@@ -8201,26 +8204,40 @@ SCHERMO_EXTRA = r"""<style>
  html.verticale #riposo .stanze .um{font-size:calc(var(--u)*22)} html.verticale #riposo .stanze .resta{font-size:calc(var(--u)*32)}
  html.verticale #riposo .stanze svg{width:calc(var(--u)*24);height:calc(var(--u)*30)}
  html.verticale #riposo .detto{bottom:calc(var(--u)*(var(--righe,3)*233 + 40));white-space:normal;text-align:center}
- /* telefono: tasti in basso con l'icona sopra la scritta, rotellina piccola, termostati compatti */
+ /* le scritte stanno sempre nel loro tasto: se non ci stanno le rimpicciolisce lo script */
+ html[data-tocco] #zone .zona .modi .btn,html[data-tocco] #zone .zona .azioni .btn,html[data-tocco] #generale .btn,html[data-tocco] #generale .seg button{min-width:0;padding-left:3px;padding-right:3px;letter-spacing:0;white-space:nowrap;overflow:hidden}
+ html[data-tocco] #zone .zona .frecce .btn{padding:0}
+ html[data-tocco] #generale .seg button{padding-left:9px;padding-right:9px}
+ html[data-tocco] #barra-tocco button{min-width:0;overflow:hidden}
+ html[data-tocco] #barra-tocco button span{white-space:nowrap}
+ /* la rotellina sta nell'intestazione, che deve essere alta abbastanza da contenerla */
+ html[data-tocco] header{min-height:58px} html.basso header{min-height:46px}
+ /* telefono e tablet piccoli: tasti in basso con l'icona sopra la scritta; i monitor della Raspberry sono piu larghi */
  @media (max-width:760px){
   html[data-tocco] #barra-tocco,html[data-tocco] #barra-tocco.tante{gap:4px;padding:6px 6px 8px}
-  html[data-tocco] #barra-tocco button,html[data-tocco] #barra-tocco.tante button{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:3px;height:60px;min-height:58px;padding:0 2px;border-radius:16px}
+  html[data-tocco] #barra-tocco button,html[data-tocco] #barra-tocco.tante button{flex:1 1 0;flex-direction:column;justify-content:center;gap:3px;height:60px;min-height:58px;padding:0 2px;border-radius:16px}
   html[data-tocco] #barra-tocco svg{width:24px;height:24px}
   html[data-tocco] #barra-tocco button span{font-size:12px;line-height:1.1}
  }
- @media (max-width:720px){
-  html[data-tocco] #rotella{width:46px;height:46px;top:16px;right:14px} html[data-tocco] #rotella svg{width:26px;height:26px}
-  html[data-tocco] #generale .riquadro{padding-right:64px}
-  html[data-tocco] #generale .btn.gelo{min-width:44px;padding:0 10px}
-  html[data-tocco] #generale .btn.gelo .lungo{display:none} html[data-tocco] #generale .btn.gelo .corto{display:inline;font-size:0} html[data-tocco] #generale .btn.gelo .corto::before{content:"❄";font-size:20px}
-  html[data-tocco] #zone .zona .btn{padding-left:4px;padding-right:4px;font-size:12px}
-  html[data-tocco] #zone .zona .frecce .btn{font-size:26px}
+ @media (max-width:720px) and (orientation:portrait){
+  /* titolo, ora e rotellina in cima, come sul monitor */
+  html[data-tocco] main header{display:flex!important;min-height:50px;margin:0;padding-bottom:4px;padding-right:58px}
+  html[data-tocco] main header #titolo{display:block!important;font-size:16px;margin:0;letter-spacing:1px}
+  html[data-tocco] main header #adesso{display:block!important}
+  html[data-tocco] main header #adesso b{font-size:24px} html[data-tocco] main header #adesso span{font-size:11px}
+  html[data-tocco] #rotella{width:46px;height:44px;top:10px;right:12px} html[data-tocco] #rotella svg{width:26px;height:26px}
+  html[data-tocco] #generale .riquadro{gap:6px;flex-wrap:nowrap}
+  html[data-tocco] #generale .btn.gelo{min-width:44px} html[data-tocco] #generale .btn.gelo .lungo{display:none}
+  html[data-tocco] #generale .btn.gelo .corto{display:inline;font-size:0} html[data-tocco] #generale .btn.gelo .corto::before{content:"❄";font-size:20px}
  }
- @media (max-width:520px){
+ @media (max-width:340px){html[data-tocco] main header #adesso span{display:none!important}}
+ @media (max-width:520px) and (orientation:portrait){
+  html[data-tocco] main{padding-left:10px;padding-right:10px}
+  html[data-tocco][data-colonne].verticale #zone>.zona,html[data-tocco][data-colonne].verticale #zone.tante>.zona{flex:0 0 100%;min-width:0}
   html[data-tocco] #zone>.zona{gap:4px;padding:8px} html[data-tocco] #zone .zona .capo{min-height:44px;gap:2px}
   html[data-tocco] #zone .manopola{max-width:200px}
-  html[data-tocco] #zone .frecce .btn{width:46px;height:46px;min-width:46px;min-height:46px}
-  html[data-tocco] #zone .zona .btn:not(.frecce .btn){min-height:44px}
+  html[data-tocco] #zone .frecce .btn{width:46px;height:46px;min-width:46px;min-height:46px;font-size:26px}
+  html[data-tocco] #zone .zona .modi .btn{min-height:44px}
  }
 </style>
 <script>
@@ -8617,8 +8634,25 @@ SCHERMO_EXTRA = r"""<style>
     }catch(e){}
     setTimeout(senti,3000);
   };
+  const STRETTI = "#barra-tocco button span:last-child, #zone .zona .modi .btn, #zone .zona .azioni .btn, #generale .btn, #generale .seg button";
+  const entra = e => {
+    const tasto = e.closest("button");
+    if(!tasto || !tasto.clientWidth) return;
+    if(e.style.fontSize) e.style.fontSize = "";
+    const giro = document.createRange(); giro.selectNodeContents(e);
+    const largo = () => giro.getBoundingClientRect().width, posto = tasto.getBoundingClientRect().width - 8*scala;
+    let corpo = parseFloat(getComputedStyle(e).fontSize);
+    while(corpo>7 && largo()>posto){corpo -= .5; e.style.fontSize = corpo+"px"}
+  };
+  let daAdattare = 0;
+  const adatta = () => {if(!daAdattare) daAdattare = requestAnimationFrame(()=>{daAdattare = 0; for(const e of document.querySelectorAll(STRETTI)) entra(e)})};
+  const guarda = new MutationObserver(adatta);
+  for(const x of [vista, barra]) guarda.observe(x, {childList:true, subtree:true, characterData:true});
+  addEventListener("resize", adatta);
+  if(document.fonts) document.fonts.ready.then(adatta);
   misura();
   setInterval(regola,1000);
+  setInterval(adatta,3000);
   senti();
 })();
 </script>"""
@@ -8626,17 +8660,29 @@ SCHERMO_EXTRA = r"""<style>
 
 APP_SCHERMO = r"""<style>
  @media (max-height:520px) and (orientation:landscape){
-  html[data-app] main{padding-top:4px!important;padding-bottom:58px!important} html[data-app] header{display:none!important}
-  html[data-app] #rotella{width:44px;height:40px;top:10px;right:16px}
-  html[data-app] #generale .riquadro{padding:4px 70px 4px 12px}
+  html[data-app] main{padding-top:4px!important;padding-bottom:58px!important} html[data-app] main header{display:none!important}
+  html[data-app] #barra-tocco{padding:3px 62px 3px 8px!important} html[data-app] #barra-tocco button{min-height:46px;height:46px}
+  html[data-app] #rotella{width:46px;height:46px;top:auto;bottom:3px;right:8px}
+  html[data-app] #generale .riquadro{padding:4px 12px}
   html[data-app] #generale .btn,html[data-app] #generale .seg button{min-height:40px}
   html[data-app] #zone-riquadro{margin:4px 0}
+  html[data-app][data-colonne] #zone>.zona,html[data-app][data-colonne] #zone.tante>.zona{flex:0 0 calc((100% - 34px)/3);min-width:0}
   html[data-app] #zone .zona{gap:2px;padding:6px} html[data-app] #zone .zona .capo{min-height:36px;gap:0}
   html[data-app] #zone .manopola{max-width:136px}
   html[data-app] #zone .zona .muto,html[data-app] #zone .zona .manopola~.stato-d,html[data-app] #zone .zona .manopola~div>.stato-d,html[data-app] #zone .zona .piede{display:none}
   html[data-app] #zone .frecce .btn{width:38px;height:38px;min-width:38px;min-height:38px}
-  html[data-app] #zone .zona .btn:not(.frecce .btn){min-height:36px;padding-left:4px;padding-right:4px;font-size:12px}
-  html[data-app] #barra-tocco{padding:3px 8px} html[data-app] #barra-tocco button{min-height:46px;height:46px}
+  html[data-app] #zone .zona .modi .btn{min-height:36px}
+ }
+ @media (max-height:380px) and (orientation:landscape){
+  html[data-app] #zone .manopola{max-width:112px} html[data-app] #zone .zona .capo{min-height:30px}
+  html[data-app] #zone .frecce .btn{width:34px;height:34px;min-width:34px;min-height:34px;font-size:22px}
+  html[data-app] #generale .btn,html[data-app] #generale .seg button{min-height:36px}
+ }
+ @media (min-height:521px) and (max-height:640px) and (orientation:landscape){
+  html[data-app] #zone .manopola{max-width:170px}
+  html[data-app] #zone .zona .muto,html[data-app] #zone .zona .piede{display:none}
+  html[data-app] #zone .zona{gap:3px;padding:8px} html[data-app] #zone .zona .capo{min-height:44px}
+  html[data-app] #zone .frecce .btn{width:46px;height:46px;min-width:46px;min-height:46px}
  }
  dialog.menu-app{width:min(340px,92vw);text-align:center} dialog.menu-app .btn{display:block;width:100%;margin:10px 0 0;min-height:56px}
  #persa{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:120;width:max-content;max-width:92vw;padding:12px 18px;border-radius:14px;background:#5a1620;color:#fff;font-weight:700;text-align:center}

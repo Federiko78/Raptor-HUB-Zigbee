@@ -33,6 +33,8 @@ import android.widget.Toast;
 /** La vista del monitor di Raptor Hub, a tutto schermo. La pagina sta sulla Raspberry: l'app la mostra soltanto. */
 public class MainActivity extends Activity {
     private static final int SCELTA_FILE = 1;
+    private static final String PANNELLO_MINIMO = "0.2.29";   // dalla quale la vista si adatta a telefono e tablet
+    private boolean avvisatoVecchio;
     private SharedPreferences scelte;
     private WebView web;
     private LinearLayout errore;
@@ -97,6 +99,7 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v, String url) {
                 if (!fallita) errore.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
+                if (!fallita && "/schermo".equals(Uri.parse(url).getPath())) controllaPannello();
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -117,6 +120,34 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Con un pannello vecchio le scritte si sovrappongono: meglio dirlo. */
+    private void controllaPannello() {
+        web.evaluateJavascript("document.documentElement.getAttribute('data-app')||''", new ValueCallback<String>() {
+            @Override public void onReceiveValue(String risposta) {
+                String versione = risposta == null ? "" : risposta.replace("\"", "");
+                if (avvisatoVecchio || !precede(versione, PANNELLO_MINIMO)) return;
+                avvisatoVecchio = true;
+                new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("Aggiorna il pannello")
+                        .setMessage("La Raspberry ha una versione vecchia di Raptor Hub e la vista non si adatta a questo schermo.\n\n"
+                                + "Rotellina → pannello completo → Manutenzione → Cerca aggiornamento → Installa e riavvia.")
+                        .setPositiveButton("Ho capito", null).show();
+            }
+        });
+    }
+
+    /** Vero se la versione a viene prima di b; quella che manca o non si legge e la piu vecchia. */
+    static boolean precede(String a, String b) {
+        String[] x = a.split("[.]"), y = b.split("[.]");
+        for (int n = 0; n < Math.max(x.length, y.length); n++) {
+            int p = 0, q = 0;
+            try { if (n < x.length) p = Integer.parseInt(x[n]); } catch (NumberFormatException e) { return true; }
+            try { if (n < y.length) q = Integer.parseInt(y[n]); } catch (NumberFormatException e) { q = 0; }
+            if (p != q) return p < q;
+        }
+        return false;
+    }
+
     @Override protected void onActivityResult(int richiesta, int esito, Intent dati) {
         if (richiesta != SCELTA_FILE || attesaFile == null) return;
         Uri[] scelti = null;
@@ -135,7 +166,7 @@ public class MainActivity extends Activity {
         if (scelte.getBoolean("acceso", tablet())) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String base = WebSettings.getDefaultUserAgent(this);
-        web.getSettings().setUserAgentString(base + " RaptorApp/1.0" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
+        web.getSettings().setUserAgentString(base + " RaptorApp/1.1" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
     }
 
     private void apri() {

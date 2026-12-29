@@ -58,7 +58,7 @@ La vista del monitor a tutto schermo su telefono e tablet, in verticale e in ori
 1. Dal telefono scarica [RaptorHub.apk](https://github.com/Federiko78/Raptor-HUB-Zigbee/raw/main/android/RaptorHub.apk) e aprilo (Android chiede di consentire l'installazione).
 2. Scrivi l'indirizzo della Raspberry, poi la password del pannello: la chiede solo la prima volta.
 
-Serve Raptor Hub 0.2.28 o successivo. La rotellina apre il pannello completo e le impostazioni dell'app.
+Serve Raptor Hub 0.2.29 o successivo. La rotellina apre il pannello completo e le impostazioni dell'app.
 
 ## Aggiornamento
 
