@@ -50,6 +50,7 @@ Apri `http://IP-DEL-RASPBERRY:60000` e scegli la password del pannello (almeno 6
 
 Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in **Impostazioni → Uscita video**.
 Per il monitor **DSI** il comando finisce con `--installa-schermo --dsi`: va lanciato solo con il monitor collegato, poi si riavvia (`sudo reboot`). Per annullare: `--senza-dsi`.
+Lo stesso comando mette anche il logo al posto delle scritte di Linux all'accensione, al riavvio e allo spegnimento (poi `sudo reboot`); con `--avvio-normale` in fondo tornano le scritte.
 
 ## App Android
 

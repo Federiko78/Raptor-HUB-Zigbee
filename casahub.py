@@ -1260,10 +1260,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.34"
+VERSIONE = "0.2.35"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.35", [
+        ("migliorato", "Monitor: la password è in alto, con una tastiera grande che si apre da sola. Dopo OK si entra subito."),
+        ("migliorato", "Monitor: i tasti si illuminano di giallo quando li tocchi."),
+        ("corretto", "Monitor: anche la rotellina e il tasto per tornare allo schermo fanno il click."),
+        ("corretto", "Icona delle impostazioni ridisegnata, dritta."),
+        ("corretto", "Monitor: la schermata di riavvio e spegnimento e centrata anche con le scritte ingrandite."),
+    ]),
     ("0.2.34", [
         ("nuovo", "Toccando Riavvia o Spegni compare subito la schermata Raptor Hub, anche sul monitor."),
         ("nuovo", "Accensione, riavvio e spegnimento con il logo Raptor Hub al posto delle scritte di Linux: rifai una volta il comando che trovi in Impostazioni, Uscita video, poi riavvia."),
@@ -8798,6 +8805,22 @@ window.raptorClick = window.raptorClick || (()=>{
     };
     addEventListener("pointerdown", e=>{giu = [e.clientX, e.clientY]}, {capture:true, passive:true});
     addEventListener("click", premuto, {capture:true, passive:true});
+    // sul monitor l'audio si prepara subito, cosi suona anche il primo tocco
+    if(document.documentElement.matches("[data-tocco]:not([data-app]),[data-dentro]")) try{ctx = ctx || new AudioContext({latencyHint:"interactive"})}catch(e){}
+    // il tasto toccato si accende; resta il tempo di vederlo, e si spegne se era solo l'inizio di una strisciata
+    let acceso = null, da = 0;
+    const spegni = subito => {
+      const t = acceso; if(!t) return; acceso = null;
+      setTimeout(()=>t.classList.remove("lampo"), subito ? 0 : Math.max(0, 260-(Date.now()-da)));
+    };
+    addEventListener("pointerdown", e=>{
+      spegni(true);
+      const t = e.isTrusted && e.target instanceof Element && e.target.closest("button,a[href],[role=button],[role=switch]");
+      if(!t || api.muta() || t.disabled) return;
+      acceso = t; da = Date.now(); t.classList.add("lampo");
+    }, {capture:true, passive:true});
+    addEventListener("pointerup", ()=>spegni(false), {capture:true, passive:true});
+    addEventListener("pointercancel", ()=>spegni(true), {capture:true, passive:true});
     addEventListener("change", e=>{if(e.target instanceof Element && e.target.matches("input[type=range],select")) premuto(e)}, {capture:true, passive:true});
   };
   return api;
@@ -8889,6 +8912,10 @@ SCHERMO_EXTRA = r"""<style>
  html[data-tocco] header{padding-right:76px}
  html,body{overscroll-behavior-x:none}      /* scorrendo di lato non si torna alla pagina di prima */
  html.basso #rotella{width:50px;height:40px;top:2px;border-radius:11px} html.basso #rotella svg{width:26px;height:26px}
+ html[data-tocco]:not([data-app]) .lampo{background:linear-gradient(180deg,#ffd784,#f6b53d)!important;color:#231903!important;border-color:#ffd784!important;box-shadow:0 0 0 3px rgba(255,200,87,.45),0 0 28px 4px rgba(255,200,87,.6)!important}
+ html[data-tocco]:not([data-app]) .lampo *{color:#231903!important}
+ html[data-tocco]:not([data-app]) #riposo .stanze button.lampo{background:rgba(255,200,87,.22)!important;color:#fff!important;border-top-color:#ffc857!important}
+ html[data-tocco]:not([data-app]) #riposo .stanze button.lampo *{color:#fff!important}
  /* lo scorrimento fra le schede: la pagina segue il dito, la vicina entra di fianco */
  html[data-tocco] body{touch-action:pan-y} html[data-tocco] #app{overflow-x:clip}
  .vicina{position:fixed;left:0;right:0;z-index:15;overflow:hidden;pointer-events:none}
@@ -9037,8 +9064,8 @@ SCHERMO_EXTRA = r"""<style>
   riposo.append(foto, quadrante, carte, detto);
   // la rotellina: il pannello completo, come da telefono, dopo la password
   const rotella = el("button"); rotella.type = "button"; rotella.id = "rotella"; rotella.setAttribute("aria-label","Impostazioni");
-  rotella.innerHTML = '<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.600-2-3.400-2.400 1a7.500 7.500 0 0 0-1.700-1L15 3.400h-4l-.400 2.600a7.500 7.500 0 0 0-1.700 1l-2.400-1-2 3.400L6.600 11a7.500 7.500 0 0 0 0 2l-2 1.600 2 3.400 2.400-1a7.500 7.500 0 0 0 1.700 1l.400 2.600h4l.400-2.600a7.500 7.500 0 0 0 1.700-1l2.400 1 2-3.400z"/></svg>';
-  rotella.onclick = () => {location.href = "/accesso"};
+  rotella.innerHTML = '<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M10.03 4.66 L10.23 1.95 L13.77 1.95 L13.97 4.66 L15.8 5.42 L17.85 3.64 L20.36 6.15 L18.58 8.2 L19.34 10.03 L22.05 10.23 L22.05 13.77 L19.34 13.97 L18.58 15.8 L20.36 17.85 L17.85 20.36 L15.8 18.58 L13.97 19.34 L13.77 22.05 L10.23 22.05 L10.03 19.34 L8.2 18.58 L6.15 20.36 L3.64 17.85 L5.42 15.8 L4.66 13.97 L1.95 13.77 L1.95 10.23 L4.66 10.03 L5.42 8.2 L3.64 6.15 L6.15 3.64 L8.2 5.42Z"/><circle cx="12" cy="12" r="3.4"/></svg>';
+  rotella.onclick = () => setTimeout(()=>{location.href = "/accesso"}, 180);
   document.body.append(barra, rotella, riposo, buio);
   let scatti = [], gradi = [], stanze = [], quale = -1, cambiata = 0;
   // le stanze in basso: un tocco accende o spegne, senza chiudere lo screensaver
@@ -9555,28 +9582,63 @@ DENTRO_EXTRA = r"""<style>
  html[data-dentro] header{padding-right:190px}
  #allo-schermo{position:fixed;top:10px;z-index:60;display:flex;align-items:center;gap:8px;min-height:52px;width:auto;margin:0;padding:0 18px;border-radius:14px;border:2px solid var(--accento);background:var(--card);color:var(--testo);font:800 16px Inter,"Segoe UI",system-ui,sans-serif;text-transform:none}
  #avviso-monitor{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:200;max-width:90vw;padding:14px 20px;border-radius:12px;background:var(--card);color:var(--testo);border:2px solid var(--accento);font-weight:800;text-align:center}
- dialog#tastiera{width:min(900px,98vw);max-width:98vw;max-height:98vh;margin:auto auto 6px;padding:10px;border-radius:14px;border:2px solid var(--accento);background:var(--card);color:var(--testo)}
- dialog#tastiera .cosa{font-size:12px;font-weight:800;color:var(--muto2);text-transform:uppercase;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
- dialog#tastiera .riga-testo{display:flex;gap:8px;margin:6px 0 8px}
- dialog#tastiera .scritto{flex:1;min-width:0;min-height:48px;display:flex;align-items:center;padding:0 12px;border-radius:9px;border:1px solid var(--bordo-btn);background:var(--campo);font-size:24px;font-weight:700;white-space:pre;overflow:hidden;justify-content:flex-end}
- dialog#tastiera .fila-t{display:flex;gap:5px;margin-bottom:5px}
- dialog#tastiera button{flex:1;min-width:0;width:auto;margin:0;min-height:clamp(38px,7.5vh,58px);padding:0;border-radius:9px;border:1px solid var(--bordo-btn);background:var(--btn);color:var(--testo);font:700 21px Inter,"Segoe UI",system-ui,sans-serif;text-transform:none;touch-action:manipulation}
- dialog#tastiera button.largo{flex:2} dialog#tastiera button.spazio{flex:5}
- dialog#tastiera button.ok{flex:2;border:0;background:linear-gradient(#ffd63a,#f0b90d);color:#14110a}
+ /* --lw e --lh: larghezza e altezza vere del monitor, anche quando la pagina e ingrandita */
+ dialog#tastiera{width:calc(var(--lw)*.98);max-width:calc(var(--lw)*.98);max-height:calc(var(--lh)*.99);margin:auto auto calc(var(--lh)*.01);padding:min(var(--lh)*.016,var(--lw)*.014);border-radius:calc(var(--lh)*.022);border:2px solid var(--accento);background:var(--card);color:var(--testo);box-shadow:0 -10px 50px -10px #000a}
+ dialog#tastiera:focus{outline:none}
+ dialog#tastiera .cosa{font-size:max(12px,var(--lh)*.022);font-weight:800;color:var(--muto2);text-transform:uppercase;letter-spacing:1px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ dialog#tastiera .riga-testo{display:flex;gap:calc(var(--lh)*.01);margin:calc(var(--lh)*.008) 0 calc(var(--lh)*.012)}
+ dialog#tastiera .scritto{flex:1;min-width:0;min-height:calc(var(--lh)*.072);display:flex;align-items:center;justify-content:center;padding:0 16px;border-radius:calc(var(--lh)*.012);border:1px solid var(--bordo-btn);background:var(--campo);font-size:calc(var(--lh)*.042);font-weight:700;white-space:pre;overflow:hidden}
+ dialog#tastiera .fila-t{display:flex;gap:min(var(--lh)*.009,var(--lw)*.007);margin-bottom:min(var(--lh)*.009,var(--lw)*.007)}
+ dialog#tastiera .fila-t:last-child{margin-bottom:0}
+ dialog#tastiera button{flex:1;min-width:0;width:auto;margin:0;min-height:min(var(--lh)*.088,var(--lw)*.11);padding:0;border-radius:calc(var(--lh)*.012);border:1px solid var(--bordo-btn);border-bottom-width:4px;background:var(--btn);color:var(--testo);font:700 min(var(--lh)*.04,var(--lw)*.036) Inter,"Segoe UI",system-ui,sans-serif;text-transform:none;touch-action:manipulation}
+ dialog#tastiera button.largo{flex:1.7} dialog#tastiera button.spazio{flex:4.5}
+ @media (orientation:portrait){dialog#tastiera button.largo{font-size:min(var(--lh)*.03,var(--lw)*.026)}}
+ dialog#tastiera button.ok{flex:2.2;border-color:#f0b90d;background:linear-gradient(#ffd63a,#f0b90d);color:#14110a;font-weight:900}
  dialog#tastiera button.acceso{border-color:var(--accento);color:var(--accento)}
- dialog#tastiera .riga-testo button{flex:none;width:96px;font-size:15px}
- dialog#tastiera.numeri{width:min(420px,96vw);margin:auto}
+ dialog#tastiera .riga-testo button{flex:none;width:min(var(--lh)*.19,var(--lw)*.2);min-height:calc(var(--lh)*.072);font-size:min(var(--lh)*.026,var(--lw)*.026)}
+ dialog#tastiera.numeri{width:min(var(--lw)*.96,var(--lh)*.72);margin:auto}
+ dialog#tastiera.numeri button{min-height:calc(var(--lh)*.1);font-size:calc(var(--lh)*.048)}
+ html[data-dentro][data-tema="scuro"] dialog#tastiera{background:linear-gradient(180deg,#1b2745,#111a2f);border-color:rgba(255,200,87,.55)}
+ html[data-dentro][data-tema="scuro"] dialog#tastiera button:not(.ok){background:linear-gradient(180deg,#2d3b5f,#243151);border-color:#3b4d7a;border-bottom-color:#141c31;color:#f2f6ff}
+ html[data-dentro][data-tema="scuro"] dialog#tastiera button.largo:not(.ok){background:linear-gradient(180deg,#222d4b,#1b2540);color:#b9c5e4}
+ html[data-dentro][data-tema="scuro"] dialog#tastiera button.acceso{border-color:#ffc857!important;color:#ffc857!important}
+ html[data-dentro][data-tema="scuro"] dialog#tastiera .scritto{background:#0b1121;color:#fff}
+ /* la password: in alto il riquadro, sotto la tastiera sempre aperta */
+ html[data-dentro] body.entra{min-height:0;height:var(--lh);display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:calc(var(--lh)*.025) 0 0;overflow:hidden}
+ html[data-dentro] body.entra form{width:min(92%,max(440px,var(--lw)*.5));padding:calc(var(--lh)*.022) calc(var(--lh)*.03);text-align:center;border-radius:calc(var(--lh)*.025);border-width:2px}
+ html[data-dentro] body.entra h1{font-size:min(var(--lh)*.046,var(--lw)*.046);margin:0}
+ html[data-dentro] body.entra p{font-size:max(14px,min(var(--lh)*.03,var(--lw)*.034));margin:calc(var(--lh)*.01) 0 0;line-height:1.3}
+ html[data-dentro] body.entra label,html[data-dentro] body.entra form button,html[data-dentro] body.entra #aiuto{display:none!important}
+ html[data-dentro] body.entra #errore{min-height:1.3em;font-weight:700}
+ html[data-dentro] body.entra form small{font-size:max(11px,var(--lh)*.017);margin-top:calc(var(--lh)*.006)}
+ html[data-dentro] body.entra #allo-schermo{min-height:max(52px,var(--lh)*.07);padding:0 min(var(--lh)*.024,var(--lw)*.025);font-size:max(16px,min(var(--lh)*.024,var(--lw)*.028))}
+ @media (max-height:520px){html[data-dentro] body.entra{align-items:flex-end;padding-right:8px} html[data-dentro] body.entra form{width:calc(100% - 232px)}}
+ @media (orientation:portrait) and (max-width:960px){html[data-dentro] body.entra{padding-top:calc(max(52px,var(--lh)*.07) + 24px)}}
+ html[data-dentro] body.entra dialog#tastiera{position:fixed;left:0;right:0;top:auto;bottom:calc(var(--lh)*.008);margin:0 auto}
+ html[data-dentro][data-tema="scuro"] body.entra{background:radial-gradient(130% 95% at 50% -15%,#26396a 0%,#152039 42%,#0a0f1c 100%);color:#eef3fd}
+ html[data-dentro][data-tema="scuro"] body.entra form{background:linear-gradient(180deg,#1d2946,#161f35);border-color:rgba(255,200,87,.5)}
+ html[data-dentro][data-tema="scuro"] #allo-schermo{background:#1d2946;color:#eef3fd;border-color:rgba(255,200,87,.6)}
+ html[data-dentro] .lampo{background:linear-gradient(180deg,#ffd784,#f6b53d)!important;color:#231903!important;border-color:#ffd784!important;box-shadow:0 0 0 3px rgba(255,200,87,.45),0 0 28px 4px rgba(255,200,87,.6)!important}
+ html[data-dentro] .lampo *{color:#231903!important}
 </style>
 <script>
 //__CLICK__
 (()=>{
   const radice = document.documentElement, accesso = location.pathname==="/accesso";
   radice.setAttribute("data-dentro","");
+  let ingrandito = 1;
+  const misure = g => {       // la pagina della password non si ingrandisce: e gia proporzionata al monitor
+    ingrandito = accesso ? 1 : g==="auto" ? (innerWidth>=1900 ? 1.25 : 1) : +g;
+    radice.style.zoom = ingrandito;
+    radice.style.setProperty("--lw", innerWidth/ingrandito+"px"); radice.style.setProperty("--lh", innerHeight/ingrandito+"px");
+  };
+  misure("auto"); addEventListener("resize", ()=>misure(conf ? conf.grandezza : "auto"));
   const nodo = (tipo, testo, classe) => {const e = document.createElement(tipo); if(testo) e.textContent = testo; if(classe) e.className = classe; return e};
   const tasto = (testo, azione, classe) => {const b = nodo("button",testo,classe); b.type = "button"; b.onclick = azione; return b};
   // tornare allo schermo (chiude anche l'accesso: per rientrare serve di nuovo la password)
   const torna = () => location.replace("/schermo");
-  const via = tasto(accesso ? "← Torna allo schermo" : "← Schermo", torna); via.id = "allo-schermo";
+  const lascia = () => setTimeout(torna, 180);
+  const via = tasto(accesso ? "← Torna allo schermo" : "← Schermo", lascia); via.id = "allo-schermo";
   via.style[accesso ? "left" : "right"] = "10px";
   document.body.append(via);
   let spariscono = null;
@@ -9598,7 +9660,7 @@ DENTRO_EXTRA = r"""<style>
   // ---- tastiera a schermo
   const SCRIVIBILI = ["","text","password","search","email","url","tel","number","time","date"];
   let aperta = false;
-  const tastiera = campo => {
+  const tastiera = (campo, fisso) => {
     if(aperta) return;
     aperta = true;
     const tipo = campo.tagName==="TEXTAREA" ? "textarea" : (campo.getAttribute("type")||"").toLowerCase();
@@ -9620,8 +9682,9 @@ DENTRO_EXTRA = r"""<style>
     const aggiorna = () => {scritto.textContent = mostrato()};
     const batti = c => {if(daCapo){v = ""; daCapo = false} if(v.length<limite) v += c; if(maiuscole){maiuscole = false; disegna()} aggiorna()};
     const cancella = () => {daCapo = false; v = v.slice(0,-1); aggiorna()};
-    const chiudi = () => {d.close(); d.remove(); aperta = false};
+    const chiudi = () => {if(fisso){lascia(); return} d.close(); d.remove(); aperta = false};
     const conferma = () => {
+      if(fisso){fisso(v); return}
       let nuovo = v;
       if(tipo==="time" && v){
         const x = v.padStart(4,"0");
@@ -9665,7 +9728,8 @@ DENTRO_EXTRA = r"""<style>
       else if(e.key==="Backspace"){e.preventDefault(); cancella()}
       else if(e.key.length===1){e.preventDefault(); batti(e.key)}
     });
-    disegna(); aggiorna(); document.body.append(d); d.showModal();
+    disegna(); aggiorna(); document.body.append(d);
+    if(fisso){d.tabIndex = -1; d.show(); d.focus()} else d.showModal();
   };
   addEventListener("click", e=>{
     const c = e.target;
@@ -9673,6 +9737,27 @@ DENTRO_EXTRA = r"""<style>
     if(c.disabled || c.readOnly) return;
     e.preventDefault(); c.blur(); tastiera(c);
   }, true);
+
+  // ---- la password: tastiera gia aperta, con OK si entra senza premere altro
+  if(accesso){
+    document.body.classList.add("entra");
+    const modulo = document.querySelector("form"), prima = document.getElementById("pw"), seconda = document.getElementById("pw2");
+    const errore = document.getElementById("errore"), nuova = !document.getElementById("ripeti").hidden;
+    let passo = 0;
+    const apri = () => {document.getElementById("tastiera")?.remove(); aperta = false; tastiera(passo ? seconda : prima, avanti)};
+    const avanti = testo => {
+      if(!testo) return;
+      errore.textContent = "";
+      (passo ? seconda : prima).value = testo;
+      if(nuova && !passo){passo = 1; apri(); return}
+      modulo.requestSubmit();
+    };
+    new MutationObserver(()=>{          // password sbagliata: si riscrive da capo
+      if(!errore.textContent) return;
+      passo = 0; prima.value = seconda.value = ""; apri();
+    }).observe(errore, {childList:true});
+    apri();
+  }
 
   // ---- mouse, grandezza e uscita automatica, come sullo schermo
   let ultimo = Date.now(), conf = null, puntatore = "", viaTopo = null;
@@ -9693,7 +9778,7 @@ DENTRO_EXTRA = r"""<style>
     try{
       const j = await (await fetch("/api/schermo?l="+innerWidth+"&a="+innerHeight,{cache:"no-store"})).json();
       conf = j.conf; urgente = j.urgente;
-      radice.style.zoom = conf.grandezza==="auto" ? (innerWidth>=1900 ? 1.25 : 1) : +conf.grandezza;
+      misure(conf.grandezza);
     }catch(e){}
     setTimeout(senti,3000);
   };
@@ -11051,7 +11136,7 @@ PAGINA = """<!doctype html>
  .rigavpn{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--pallino)} .rigavpn b{user-select:all;word-break:break-all}
  .link-vpn{font:700 17px monospace;padding:14px;border:2px dashed #f0b90d;border-radius:10px;user-select:all;word-break:break-all;margin-bottom:10px}
  .attesa-vpn{display:flex;gap:12px;align-items:center} a.btn{display:inline-block;text-decoration:none}
- html body dialog.arresto{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;border:0;outline:none;border-radius:0;padding:20px;color:#eef3fd;background:linear-gradient(180deg,#17213c,#0a0f1c);text-align:center}
+ html body dialog.arresto{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;outline:none;border-radius:0;padding:20px;color:#eef3fd;background:linear-gradient(180deg,#17213c,#0a0f1c);text-align:center}
  html body dialog.arresto[open]{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
  html body dialog.arresto img{width:min(290px,60vw,42vh);height:auto}
  html body dialog.arresto h2{margin:0;font-size:clamp(28px,6vmin,46px);font-weight:800;letter-spacing:0;color:#eef3fd;text-transform:none}
