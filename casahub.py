@@ -1260,10 +1260,18 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.35"
+VERSIONE = "0.2.36"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.36", [
+        ("nuovo", "Touchscreen, allarme: stato in grande, ultimo allarme in alto a destra con tutti i sensori scattati, tre tasti grandi e sensori più compatti."),
+        ("nuovo", "Touchscreen: con due o più modalità parziali il tasto «Parziale» apre un menu al centro."),
+        ("migliorato", "Touchscreen: per escludere o riammettere un sensore tienilo premuto e scorri. Il tocco semplice non fa più niente."),
+        ("nuovo", "Aspetto: quattro disegni a scelta per luci, prese, fancoil e valvole."),
+        ("nuovo", "Dashboard: dal menu di un dispositivo, «Icona», scegli il disegno di quel dispositivo (anche di porte, finestre e cancelli)."),
+        ("migliorato", "Le luci e le prese con più tasti mostrano il loro disegno, non il simbolo di accensione."),
+    ]),
     ("0.2.35", [
         ("migliorato", "Monitor: la password è in alto, con una tastiera grande che si apre da sola. Dopo OK si entra subito."),
         ("migliorato", "Monitor: i tasti si illuminano di giallo quando li tocchi."),
@@ -1436,7 +1444,8 @@ FILE_CADENZA = CARTELLA / "cadenza.json"    # ogni quanti minuti, almeno, deve f
 FILE_GENERI = CARTELLA / "generi.json"      # cosa e ogni dispositivo: "luce", "presa" o "valvola"
 FILE_APERTURE = CARTELLA / "aperture.json"  # per ogni sensore: porta, finestra, cancello o basculante
 TIPI_APERTURA = ("porta", "finestra", "cancello", "basculante")
-SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in TIPI_APERTURA},
+FILE_ICONE = CARTELLA / "icone.json"       # il disegno scelto per un singolo dispositivo (1-4)
+SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in (*TIPI_APERTURA, "luce", "presa", "fancoil", "valvola")},
                   "tema": ("scuro", "chiaro"), "schede": ("tessere", "righe", "pannelli"),
                   "testo": ("medio", "normale", "grande"),
                   "ore": ("24", "12"),     # il primo e quello iniziale
@@ -4543,6 +4552,7 @@ def scheda(d, genitori, rete):
             "ultimo_movimento": leggi_json(FILE_MOVIMENTI, {}).get(d["id"]) if movimento is not None or vibrazione is not None else None,
             "apertura": tipo_apertura(d) if contatto is not None else "",
             "genere": leggi_json(FILE_GENERI, {}).get(d["id"], ""),
+            "icona": leggi_json(FILE_ICONE, {}).get(d["id"], 0),
             "testina": bool(dp_testina(d)), "valvola": stato_valvola(d["id"]), "situazione": situazione_valvola(d["id"], interruttori), "prova": prova_valvola(d["id"]), "diario": diario_testina(d["id"]), "impostabile": bool(voci_impostazioni(d) or ("z2m" not in d and "shelly" not in d and prese_di(d, rete))),
             "shelly": "shelly" in d, "prese": [] if "z2m" in d or "shelly" in d else [c for _, c in prese_di(d, rete)], "sensore": tipo != "Gateway" and solo_sensore(d, rete),
             "condizioni": condizioni(d, rete),
@@ -5477,7 +5487,7 @@ VOCI_REGISTRO = {
     "/api/termostato/copia": ("termostato", "Orari copiati su altre stanze"),
     "/api/shelly/aggiungi": ("impostazioni", "Shelly aggiunto"), "/api/shelly/collega": ("impostazioni", "Configurazione di uno Shelly nuovo"),
     "/api/genere": ("impostazioni", "Luci, prese, fancoil o valvole modificate"),
-    "/api/aspetto": ("impostazioni", "Aspetto modificato"), "/api/menu": ("impostazioni", "Voci del menu modificate"), "/api/apertura": ("impostazioni", "Icona di un sensore cambiata"),
+    "/api/aspetto": ("impostazioni", "Aspetto modificato"), "/api/menu": ("impostazioni", "Voci del menu modificate"), "/api/apertura": ("impostazioni", "Icona di un sensore cambiata"), "/api/icona": ("impostazioni", "Icona di un dispositivo cambiata"),
     "/api/screensaver": ("impostazioni", "Screensaver modificato"),
     "/api/schermo/tema": ("impostazioni", "Tema del monitor cambiato"),
     "/api/schermo/colonne": ("impostazioni", "Stanze per riga sul monitor cambiate"),
@@ -5752,6 +5762,26 @@ def api_genere(g: Genere, x_casa: str = Header(default="")):
             else:
                 scelti.pop(i, None)
         FILE_GENERI.write_text(json.dumps(scelti), encoding="utf-8")
+    return {"ok": True}
+
+
+class Icona(BaseModel):
+    id: str
+    n: int      # 0 = come le altre
+
+
+@app.post("/api/icona")
+def api_icona(x: Icona, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    if not 0 <= x.n <= 4 or x.id not in dispositivi:
+        raise HTTPException(400, "scelta non valida")
+    with blocco:
+        dati = leggi_json(FILE_ICONE, {})
+        if x.n:
+            dati[x.id] = x.n
+        else:
+            dati.pop(x.id, None)
+        FILE_ICONE.write_text(json.dumps(dati, indent=2), encoding="utf-8")
     return {"ok": True}
 
 
@@ -6875,6 +6905,7 @@ def sensori_allarme():
                 attivo = any(v != "none" for v in valori) if valori else None
             elenco.append({"id": ident, "nome": d.get("name", ident), "tipo": tipo, "attivo": attivo,
                            "apertura": tipo_apertura(d) if tipo == "porta" else "",
+                           "icona": leggi_json(FILE_ICONE, {}).get(ident, 0),
                            "aperto": tipo == "porta" and attivo is True})
     return sorted(elenco, key=lambda x: (x["tipo"], x["nome"].lower()))
 
@@ -8862,6 +8893,83 @@ SCHERMO_EXTRA = r"""<style>
  /* luci e prese: si accendono e si regolano, il resto si fa da telefono o computer */
  html[data-tocco] #vista .maniglia,html[data-tocco] #vista .comandi-scheda,html[data-tocco][data-scheda="luci"] #vista>.azioni,html[data-tocco][data-scheda="prese"] #vista>.azioni{display:none!important}
  html[data-tocco][data-tema="scuro"] .c.acceso .stato-d.si{background:#17150e;color:#7ff0bd}
+ /* allarme sul touchscreen: stato grande, ultimo allarme, tasti grandi, sensori compatti */
+ #allarme.c3{--u:var(--u3,1px);--pan:var(--lastra,var(--card));display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);grid-template-rows:auto minmax(0,1fr) auto;gap:calc(var(--u)*12)}
+ #allarme.c3 .c-verde,#allarme.c3 [data-colore="verde"],#allarme.c3[data-fase] .all-stato[data-colore="verde"]{--al:#45d995}
+ .c3 .c-rosso,.c3 [data-colore="rosso"],.c3-menu .c-rosso{--al:#ff5d6c} .c3 .c-blu,.c3 [data-colore="blu"],.c3-menu .c-blu{--al:#4e9bff}
+ .c3 .c-viola,.c3 [data-colore="viola"],.c3-menu .c-viola{--al:#a98bff} .c3 .c-turchese,.c3 [data-colore="turchese"],.c3-menu .c-turchese{--al:#3fd5c8}
+ .c3 [data-colore="arancio"]{--al:#ff9f43}
+ #allarme.c3>.al-apri,#allarme.c3>.al-bloccate,#allarme.c3>#al-impostazioni{display:none}
+ #allarme.c3>.all-stato{grid-column:1;grid-row:1/span 2;margin:0;padding:calc(var(--u)*12);display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:calc(var(--u)*24);min-height:0;overflow:hidden}
+ #allarme.c3 .al-cerchio{width:calc(var(--u)*252);height:calc(var(--u)*252);flex:none;margin:0 0 calc(var(--u)*14);border-width:calc(var(--u)*11)}
+ #allarme.c3 .al-cerchio svg{width:calc(var(--u)*120);height:calc(var(--u)*120)}
+ #allarme.c3 .all-scritta{margin:0;font-size:calc(var(--u)*60);line-height:1.04;letter-spacing:-.5px;max-width:100%;overflow-wrap:anywhere}
+ #allarme.c3 .all-scritta span{display:block} #allarme.c3 .all-scritta.lunga{font-size:calc(var(--u)*44)}
+ #allarme.c3>.all-stato>.muto{margin-top:calc(var(--u)*8);font-size:max(12px,calc(var(--u)*21));font-weight:700;text-align:center;max-width:100%}
+ #allarme.c3>.al-scattati{grid-column:2;grid-row:1;padding:calc(var(--u)*12) calc(var(--u)*16);border-radius:calc(var(--u)*24);background:var(--pan);border:1px solid rgba(255,113,132,.35);min-width:0}
+ #allarme.c3 .al-scattati h3{margin:0 0 calc(var(--u)*8);text-align:center;font-size:max(11px,calc(var(--u)*17));text-transform:uppercase;letter-spacing:1px;color:var(--muto2)}
+ .c3-righe{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:calc(var(--u,var(--u3))*9)} .c3-righe.n1{grid-template-columns:minmax(0,1fr)}
+ .c3-riga{display:flex;align-items:center;gap:calc(var(--u3)*11);padding:calc(var(--u3)*9) calc(var(--u3)*10);border-radius:calc(var(--u3)*16);background:rgba(255,113,132,.11);border:1px solid rgba(255,113,132,.32);min-width:0;text-align:left;color:var(--testo);font:inherit}
+ .c3-riga .c3-ic{width:calc(var(--u3)*52);height:calc(var(--u3)*52);flex:none;border-radius:calc(var(--u3)*13);background:rgba(255,113,132,.17);color:#ff7184;display:flex;align-items:center;justify-content:center}
+ .c3-riga .c3-ic svg{width:calc(var(--u3)*34);height:calc(var(--u3)*34)}
+ .c3-riga>div{min-width:0} .c3-riga b{display:block;font-size:max(12px,calc(var(--u3)*18));line-height:1.15;overflow-wrap:anywhere} .c3-riga small{display:block;font-size:max(11px,calc(var(--u3)*14));color:var(--muto2)}
+ button.c3-altri{justify-content:center;font-weight:800;font-size:max(13px,calc(var(--u3)*19));cursor:pointer}
+ #allarme.c3 .c3-righe .c3-vuoto{grid-column:1/-1;padding:calc(var(--u)*17);text-align:center;font-weight:700;color:var(--muto2);font-size:max(13px,calc(var(--u)*20))}
+ #allarme.c3>.al-tasti{grid-column:2;grid-row:2;margin:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:calc(var(--u)*14);min-height:0}
+ .c3-tasto{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(var(--u3)*18);min-width:0;padding:calc(var(--u3)*6);border-radius:calc(var(--u3)*22);border:3px solid var(--al);background:color-mix(in srgb,var(--al) 13%,var(--pan));color:var(--testo);font:inherit;cursor:pointer}
+ #allarme.c3 .c3-tasto .al-nome{font-size:max(13px,calc(var(--u3)*24));font-weight:800;text-align:center;line-height:1.15}
+ .c3-giro{width:calc(var(--u3)*118);height:calc(var(--u3)*118);flex:none;border-radius:50%;border:3px solid var(--al);color:var(--al);display:flex;align-items:center;justify-content:center}
+ .c3-tasto .c3-giro svg{width:calc(var(--u3)*66);height:calc(var(--u3)*66)}
+ .c3-tasto.att{background:var(--al);color:#0b1020;box-shadow:0 0 calc(var(--u3)*36) calc(var(--u3)*-8) var(--al)} .c3-tasto.att .c3-giro{background:#fff;border-color:transparent}
+ .c3-tasto:disabled{opacity:.34;cursor:default} .c3-tasto:active:not(:disabled){transform:scale(.97)}
+ #allarme.c3>#al-riquadri{grid-column:1/-1;grid-row:3;display:flex;flex-direction:column;gap:calc(var(--u)*8);min-width:0;height:calc(var(--u)*(var(--righe,2)*112 + 34))}
+ #allarme.c3.fitti>#al-riquadri{height:calc(var(--u)*(var(--righe,3)*96 + 34))}
+ #allarme.c3 .c3-capo{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+ #allarme.c3 #al-riquadri h3{margin:0;font-size:max(13px,calc(var(--u)*21))} .c3-capo i{font-style:normal;font-weight:600;color:var(--muto);font-size:max(11px,calc(var(--u)*16))}
+ .c3-pagine{flex:1;min-height:0;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;gap:calc(var(--u3)*30)} .c3-pagine::-webkit-scrollbar{display:none}
+ .c3-griglia{flex:0 0 100%;scroll-snap-align:start;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(var(--righe,2),minmax(0,1fr));gap:calc(var(--u3)*11);min-height:0;padding:1px}
+ .c3-sensore{--al:#45d995;position:relative;display:flex;align-items:center;gap:calc(var(--u3)*12);padding:0 calc(var(--u3)*14);min-width:0;min-height:0;border-radius:calc(var(--u3)*17);border:3px solid var(--al);background:color-mix(in srgb,var(--al) 15%,var(--card));color:var(--testo);font:inherit;text-align:left;cursor:pointer;
+   user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-x}
+ .c3-sensore.rosso{--al:#ff7184} .c3-sensore.escluso{--al:#ffc857;border-style:dashed} .c3-sensore.ritardo{--al:#ff9f43} .c3-sensore.ignoto{--al:#8e99b0}
+ .c3-segno{flex:none;color:var(--al);display:flex} .c3-segno svg{width:calc(var(--u3)*54);height:calc(var(--u3)*54)}
+ .c3-testo{display:flex;flex-direction:column;min-width:0;line-height:1.18}
+ .c3-testo small,.c3-testo em{font-style:normal;font-size:max(10px,calc(var(--u3)*13));font-weight:800;text-transform:uppercase;letter-spacing:.6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .c3-testo small{color:var(--muto2)} .c3-testo em{color:var(--al)}
+ .c3-testo b{font-size:max(12px,calc(var(--u3)*19));display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+ .c3-sensore.premuto{transform:scale(1.03);z-index:3}
+ .c3-anello{position:absolute;left:-9px;top:-9px;pointer-events:none;line-height:0} .c3-anello rect{fill:none;stroke:#ffc857;stroke-width:8;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:100;animation:c3-giro .9s linear forwards;filter:drop-shadow(0 0 6px rgba(255,200,87,.8))}
+ @keyframes c3-giro{to{stroke-dashoffset:0}}
+ .c3-pagine .c3-sensore.premuto{transform:none}
+ .c3-punti{display:flex;justify-content:center;gap:10px;height:calc(var(--u3)*8)} .c3-punti:empty{display:none} .c3-punti span{width:calc(var(--u3)*8);height:calc(var(--u3)*8);border-radius:50%;background:var(--muto);opacity:.45} .c3-punti span.qui{opacity:1;background:var(--accento)}
+ .c3-vuoto{color:var(--muto);font-weight:700}
+ html.verticale #allarme.c3{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto calc(var(--u3)*250) auto}
+ html.verticale #allarme.c3>.all-stato{grid-column:1;grid-row:1} html.verticale #allarme.c3>.al-scattati{grid-column:1;grid-row:2}
+ html.verticale #allarme.c3>.al-tasti{grid-column:1;grid-row:3} html.verticale #allarme.c3>#al-riquadri{grid-column:1;grid-row:4}
+ html.verticale .c3-griglia{grid-template-columns:repeat(2,minmax(0,1fr))}
+ html.verticale #allarme.c3>#al-riquadri{height:calc(var(--u)*(var(--righe,2)*88 + 34))}
+ html.verticale #allarme.c3{grid-template-rows:minmax(0,1fr) auto calc(var(--u3)*230) auto}
+ html.verticale #allarme.c3 .al-cerchio{width:calc(var(--u)*190);height:calc(var(--u)*190)}
+ html.verticale #allarme.c3 .al-cerchio svg{width:calc(var(--u)*92);height:calc(var(--u)*92)}
+ /* finestre al centro: menu delle parziali, escludi con lo scorrimento, sensori da scegliere */
+ html[data-tocco]:not([data-app]) .c3-sensore.lampo{background:color-mix(in srgb,var(--al) 30%,var(--card))!important;border-color:var(--al)!important;box-shadow:none!important}
+ html[data-tocco]:not([data-app]) .c3-sensore.lampo b{color:var(--testo)!important} html[data-tocco]:not([data-app]) .c3-sensore.lampo small{color:var(--muto2)!important}
+ html[data-tocco]:not([data-app]) .c3-sensore.lampo em,html[data-tocco]:not([data-app]) .c3-sensore.lampo .c3-segno *{color:var(--al)!important}
+ dialog.c3-finestra{width:min(calc(var(--u3)*780),calc(100% - 24px));max-width:none;max-height:92%;overflow:auto;padding:calc(var(--u3)*28) calc(var(--u3)*34);border-radius:calc(var(--u3)*30);border:2px solid rgba(255,200,87,.6);background:var(--card);color:var(--testo);text-align:center;box-shadow:0 30px 90px -20px #000}
+ dialog.c3-finestra::backdrop{background:rgba(5,8,16,.74)}
+ .c3-finestra h3{margin:0;font-size:max(18px,calc(var(--u3)*36))} .c3-finestra p{margin:calc(var(--u3)*6) 0 calc(var(--u3)*24);font-size:max(13px,calc(var(--u3)*21));color:var(--muto2)}
+ .c3-finestra>small{display:block;margin-top:calc(var(--u3)*18);font-size:max(11px,calc(var(--u3)*17));color:var(--muto)}
+ .c3-finestra .btn.c3-annulla{display:block;width:100%;margin-top:calc(var(--u3)*20);padding:calc(var(--u3)*18);font-size:max(15px,calc(var(--u3)*24))}
+ .c3-binario{position:relative;height:calc(var(--u3)*124);border-radius:999px;background:#0b1121;border:1px solid #31416a;display:flex;align-items:center;justify-content:space-between;overflow:hidden}
+ .c3-no,.c3-si{height:100%;display:flex;align-items:center;padding:0 calc(var(--u3)*48);font-size:max(16px,calc(var(--u3)*30));font-weight:800;text-transform:uppercase;letter-spacing:1px}
+ .c3-no{background:none;border:0;font-family:inherit;color:#a8b5d2;cursor:pointer} .c3-si{color:#ffc857}
+ .c3-pomello{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:calc(var(--u3)*156);height:calc(var(--u3)*104);border-radius:999px;background:linear-gradient(180deg,#ffd784,#f6b53d);color:#231903;display:flex;align-items:center;justify-content:center;font-size:calc(var(--u3)*46);font-weight:800;letter-spacing:6px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;box-shadow:0 10px 30px -8px rgba(255,190,70,.9);transition:transform .18s}
+ dialog.c3-menu{width:min(calc(var(--u3)*900),calc(100% - 24px));border-color:rgba(169,139,255,.65)}
+ .c3-modi{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(var(--u3)*16)}
+ .c3-voce{display:flex;flex-direction:column;align-items:center;gap:calc(var(--u3)*10);padding:calc(var(--u3)*24) 8px;border-radius:calc(var(--u3)*24);border:3px solid var(--al);background:color-mix(in srgb,var(--al) 15%,var(--card));color:var(--testo);font:inherit;cursor:pointer;min-width:0}
+ .c3-voce .c3-giro{width:calc(var(--u3)*104);height:calc(var(--u3)*104)} .c3-voce .c3-giro svg{width:calc(var(--u3)*56);height:calc(var(--u3)*56)}
+ .c3-voce b{font-size:max(14px,calc(var(--u3)*28));overflow-wrap:anywhere} .c3-voce i{font-style:normal;font-size:max(11px,calc(var(--u3)*17));color:var(--muto2)}
+ .c3-lista{display:grid;gap:8px;margin-top:calc(var(--u3)*18)}
+ html[data-tocco]:not([data-app]) dialog.al-aperti{width:min(calc(var(--u3,1px)*760),calc(100% - 24px));max-width:none}
  #riposo{position:fixed;inset:0;z-index:90;background:#0b0d10;color:#8e949d;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:Inter,"Segoe UI",system-ui,sans-serif}
  #riposo div{display:flex;flex-direction:column;align-items:center} #riposo b{font-weight:300;line-height:1;font-variant-numeric:tabular-nums;color:#a3a9b2} #riposo span{text-transform:capitalize;letter-spacing:1px}
  #riposo.nero{background:#000}
@@ -11158,6 +11266,10 @@ PAGINA = """<!doctype html>
  .icona{display:grid;grid-template-columns:1fr 1fr;gap:6px;justify-items:center;background:var(--pallino);color:var(--testo);border:3px solid transparent;border-radius:14px;padding:10px 6px;cursor:pointer;font-family:inherit}
  .icona.att{border-color:#f0b90d} .icona span{display:grid;justify-items:center;gap:2px}
  .icona small{font-size:calc(11px + var(--piu,0px));color:var(--muto2)} .icona b{grid-column:1/-1;font-size:calc(12px + var(--piu,0px))}
+.icona span+span svg{color:#f0b90d}
+#voci .dati.scelta-icona{font-family:inherit} #voci .scelta-icona .azioni{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 10px} #voci .scelta-icona .azioni .btn{margin:0}
+.tondo .gira,.icona .gira{transform-box:fill-box;transform-origin:center;animation:gira-ventola 1.8s linear infinite}
+@keyframes gira-ventola{to{transform:rotate(1turn)}} @media (prefers-reduced-motion:reduce){.gira{animation:none!important}}
  .t-tessere{border-radius:22px;padding:16px;min-height:176px;display:flex;flex-direction:column;justify-content:space-between;gap:14px}
  .t-tessere .testa{display:flex;justify-content:space-between;align-items:flex-start}
  .t-tessere.acceso{background:linear-gradient(150deg,#ffe27a,#f6c21c);border-color:#f0b90d;color:#17150e}
@@ -11742,6 +11854,64 @@ const NOMI_APERTURA = {porta:["Porta","Porte"], finestra:["Finestra","Finestre"]
 function disegnoApertura(tipo, n, aperto, lato){
   return '<svg width="'+lato+'" height="'+lato+'" viewBox="0 0 64 64" aria-hidden="true">'+ICONE[tipo][n-1][aperto?1:0]+'</svg>';
 }
+// luci, prese, fancoil e valvole: quattro disegni, ognuno [spento, acceso]; il primo e quello di sempre.
+// Tutti del colore del testo, cosi stanno bene sia sulle schede sia nelle icone gialle.
+const sfumato = d => '<path d="'+d+'" fill="currentColor" fill-opacity=".3" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>';
+const piccolo = (d, w) => '<g transform="scale(2.6667)">'+tratto(d,w)+'</g>';       // i disegni nati su 24 punti
+const tondo_ = (x, y, r, pieno) => '<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+(pieno?"currentColor":"none")+'" stroke="currentColor" stroke-width="4"/>';
+const rotante = dentro => '<g class="gira">'+dentro+'</g>';
+const BULBO = "M12 2.5a6.5 6.5 0 0 0-4 11.6c.7.6 1 1.3 1 2.1V16h6v-.8c0-.8.3-1.5 1-2.1A6.5 6.5 0 0 0 12 2.5z";
+const ELICA = "M12 10.2C9.500 6 11 2.500 14 3.200c2.800.800 2 5-.500 7.600M13.8 12C18 9.500 21.500 11 20.800 14c-.800 2.800-5 2-7.600-.500M12 13.8c2.500 4.200 1 7.700-2 7-2.800-.800-2-5 .500-7.600M10.2 12C6 14.500 2.500 13 3.200 10c.800-2.800 5-2 7.600.500";
+const GIRANTE = piccolo(ELICA,1.8)+'<circle cx="32" cy="32" r="4.8" fill="none" stroke="currentColor" stroke-width="4.8"/>';
+const PALE = "M32 22C28 14 32 9 37 11C41 14 37 21 32 22ZM35.5 28C44 27 47 32 44 36C40 39 35 33 35.5 28ZM28.5 28C24 35 18 35 17 30C18 25 25 25 28.5 28Z";
+const PLUG = "M14 20H50V30a18 18 0 0 1-36 0Z";
+const DISEGNI = {
+  luce: [
+    [piccolo("M9 18h6M10 21.500h4M12 2.500a6.500 6.500 0 0 0-4 11.600c.700.600 1 1.300 1 2.100V16h6v-.800c0-.800.300-1.500 1-2.100A6.500 6.500 0 0 0 12 2.500z",1.8),
+     '<g transform="scale(2.6667)"><path d="'+BULBO+'" fill="currentColor" fill-opacity=".3"/>'+tratto("M9 18h6M10 21.500h4M3.500 9H1.800M22.200 9h-1.700M4.800 3.800 3.600 2.600M19.200 3.800l1.200-1.200",1.8)+tratto(BULBO,1.8)+'</g>'],
+    [tratto("M32 4V16")+tratto("M12 38C12 26 21 16 32 16S52 26 52 38Z")+tratto("M25 40a7 7 0 0 0 14 0"),
+     tratto("M32 4V16")+sfumato("M12 38C12 26 21 16 32 16S52 26 52 38Z")+tratto("M25 40a7 7 0 0 0 14 0")+tratto("M32 54V60M17 49L12 55M47 49L52 55")],
+    [tratto("M20 8H44L52 32H12ZM32 32V55M20 57H44"),
+     sfumato("M20 8H44L52 32H12Z")+tratto("M32 32V55M20 57H44M12 40L7 46M52 40L57 46M20 40L18 47M44 40L46 47")],
+    [tratto("M8 12H56")+tratto("M12 16a20 19 0 0 0 40 0Z"),
+     tratto("M8 12H56")+sfumato("M12 16a20 19 0 0 0 40 0Z")+tratto("M32 43V55M17 39L10 49M47 39L54 49")]],
+  presa: [
+    [piccolo("M12 3v9M6.5 7a8 8 0 1 0 11 0",2.6), piccolo("M12 3v9M6.5 7a8 8 0 1 0 11 0",2.6)],
+    [tondo_(32,32,25)+tondo_(22,32,3.5,1)+tondo_(42,32,3.5,1)+tratto("M32 9V15M32 49V55"),
+     '<circle cx="32" cy="32" r="25" fill="currentColor" fill-opacity=".3"/>'+tondo_(32,32,25)+tondo_(22,32,4.5,1)+tondo_(42,32,4.5,1)+tratto("M32 9V15M32 49V55")],
+    [tratto("M16 7H48a9 9 0 0 1 9 9V48a9 9 0 0 1-9 9H16a9 9 0 0 1-9-9V16a9 9 0 0 1 9-9Z")+punto_(19,32)+punto_(32,32)+punto_(45,32),
+     sfumato("M16 7H48a9 9 0 0 1 9 9V48a9 9 0 0 1-9 9H16a9 9 0 0 1-9-9V16a9 9 0 0 1 9-9Z")+tondo_(19,32,3,1)+tondo_(32,32,3,1)+tondo_(45,32,3,1)],
+    [tratto("M23 6V20M41 6V20")+tratto(PLUG)+tratto("M32 49V60"),
+     tratto("M23 6V20M41 6V20")+sfumato(PLUG)+tratto("M32 49V60")+tratto("M35 24L27 34H37L29 43",3)]],
+  fancoil: [
+    [GIRANTE, rotante(GIRANTE)],
+    [tratto("M10 10H54a4 4 0 0 1 4 4V32a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4ZM13 28H51")+punto_(49,19),
+     sfumato("M10 10H54a4 4 0 0 1 4 4V32a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4Z")+tratto("M13 28H51M16 43q-5 7 0 15M32 43q-5 7 0 15M48 43q-5 7 0 15")+punto_(49,19)],
+    [tratto("M12 24H52V54H12ZM19 33H45M19 43H45M18 54V60M46 54V60"),
+     sfumato("M12 24H52V54H12Z")+tratto("M19 33H45M19 43H45M18 54V60M46 54V60M20 18q-5-6 0-13M32 18q-5-6 0-13M44 18q-5-6 0-13")],
+    [tondo_(32,27,23)+sfumato(PALE)+tratto("M32 50V57M18 59H46"),
+     tondo_(32,27,23)+'<g class="gira"><circle cx="32" cy="27" r="18" fill="none"/><path d="'+PALE+'" fill="currentColor" transform="translate(0 0)"/></g>'+tratto("M32 50V57M18 59H46")]],
+  valvola: [
+    [piccolo("M3 10v10l18-10v10zM12 15V6M8 6h8",2.2),
+     '<path d="M8 26.7v26.6l48-26.6v26.6z" fill="currentColor" fill-opacity=".35"/>'+piccolo("M3 10v10l18-10v10zM12 15V6M8 6h8",2.2)],
+    [tratto("M3 44H18M46 44H61",7)+tondo_(32,44,14)+tratto("M32 30V22M32 22V4",6),
+     tratto("M3 44H18M46 44H61",7)+'<circle cx="32" cy="44" r="14" fill="currentColor" fill-opacity=".4"/>'+tondo_(32,44,14)+tratto("M32 30V20M14 20H50",6)],
+    [tratto("M18 6H46V34H18ZM25 12V28M32 12V28M39 12V28M25 34V42H39V34M32 42V50M5 53H59"),
+     sfumato("M18 6H46V34H18Z")+tratto("M25 12V28M32 12V28M39 12V28M25 34V42H39V34M32 42V50M5 53H59M10 10q-6 9 0 19M54 10q6 9 0 19")],
+    [tratto("M10 20V54M22 20V54M34 20V54M46 20V54",7)+tratto("M10 27H46M10 47H59M56 39V47"),
+     tratto("M10 20V54M22 20V54M34 20V54M46 20V54",7)+tratto("M10 27H46M10 47H59M56 39V47M16 13q-5-5 0-10M28 13q-5-5 0-10M40 13q-5-5 0-10")]]
+};
+const NOMI_DISEGNI = {luce:["Luci","spenta","accesa"], presa:["Prese","spenta","accesa"], fancoil:["Fancoil","spento","acceso"], valvola:["Valvole","chiusa","aperta"]};
+function disegnoDispositivo(genere, n, acceso, lato){
+  return '<svg width="'+lato+'" height="'+lato+'" viewBox="0 0 64 64" aria-hidden="true">'+DISEGNI[genere][n-1][acceso?1:0]+'</svg>';
+}
+// il disegno di un dispositivo: il suo se gliene e stato dato uno, altrimenti quello del suo gruppo
+const numeroDisegno = (d, gruppo) => d.icona || +(document.documentElement.dataset["icona_"+gruppo] || 1);
+const acceso_ = d => d.situazione && d.situazione.aperta!=null ? d.situazione.aperta : d.valvola && d.valvola.aperta!=null ? d.valvola.aperta : d.interruttori.some(i=>i.acceso);
+function disegnoDi(d, lato){
+  const gruppo = d.genere || "presa", n = d.genere ? numeroDisegno(d,gruppo) : d.icona || 1;   // "Altro" resta col simbolo di accensione
+  return disegnoDispositivo(gruppo, n, !!acceso_(d), lato || (n===1 && (gruppo==="presa" || gruppo==="valvola") ? 24 : 28));
+}
 const disegnino = dentro => '<svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true">'+dentro+'</svg>';
 const TERMOMETRO = disegnino(tratto("M24 38V12a8 8 0 0 1 16 0v26a14 14 0 1 1-16 0Z",5)+'<circle cx="32" cy="49" r="7" fill="currentColor"/>'+tratto("M32 45V24",5));
 const SENSORE = disegnino('<circle cx="32" cy="32" r="7" fill="currentColor"/>'+tratto("M20 44a17 17 0 0 1 0-24M44 20a17 17 0 0 1 0 24M11 53a30 30 0 0 1 0-42M53 11a30 30 0 0 1 0 42",5));
@@ -12028,11 +12198,49 @@ function apriMenu(d, gruppo, mossa = sposta){
       }));
       $("#voci").querySelector(".dati")?.remove(); $("#voci").append(box);
     })] : []),
+    ...(d.interruttori.length || d.contatto!==null || d.genere==="valvola" ? [voce("Icona","",false,()=>{
+      $("#voci").querySelector(".dati")?.remove(); $("#voci").append(sceltaIcona(d, m)); $("#voci .scelta-icona").scrollIntoView({block:"nearest"});
+    })] : []),
     ...(d.interruttori.length>1 ? [voce("Nomi dei tasti","",false,()=>{m.close(); rinominaTasti(d)})] : []),
     ...((d.z2m && d.tipo!=="Gateway") || d.shelly ? [voce("Rinomina","",false,()=>{m.close(); rinomina(d.id, d.nome)})] : []),
     voce(d.shelly ? "Rimuovi da Raptor Hub" : d.z2m ? "Rimuovi dalla chiavetta" : "Elimina dall'account Tuya","rosso",false,()=>{m.close(); eliminaDispositivo(d)}),
     voce("Chiudi","giallo",false,()=>m.close()));
   if(!m.open) m.showModal();
+}
+// nel menu di un dispositivo: i quattro disegni (per porte e finestre prima si dice cosa sono)
+function sceltaIcona(d, finestrella_){
+  const box = el("div","","dati scelta-icona"), porta = d.contatto!==null;
+  let tipo = porta ? d.apertura || "finestra" : d.genere || "presa";
+  const fatto = async () => {finestrella_.close(); await aggiorna()};
+  const disegnini = () => {
+    const nomi = porta ? ["chiusa","aperta"] : NOMI_DISEGNI[tipo].slice(1), griglia = el("div","","icone");
+    const inUso = d.icona || (porta || d.genere ? +(document.documentElement.dataset["icona_"+tipo] || 1) : 1);
+    for(let n=1;n<=4;n++){
+      const b = el("button","","icona"+(inUso===n?" att":"")); b.type = "button";
+      b.setAttribute("aria-pressed",inUso===n); b.setAttribute("aria-label","Disegno "+n);
+      for(const su of [false,true]){
+        const x = el("span"); x.innerHTML = porta ? disegnoApertura(tipo,n,su,44) : disegnoDispositivo(tipo,n,su,44);
+        x.append(el("small",nomi[su?1:0])); b.append(x);
+      }
+      b.onclick = async () => {if(await chiedi("/api/icona",{id:d.id, n:n},"Icona")) await fatto()};
+      griglia.append(b);
+    }
+    return griglia;
+  };
+  const ridisegna = () => {
+    box.replaceChildren();
+    if(porta){
+      const che = el("div","","azioni");
+      for(const [k,v] of Object.entries(NOMI_APERTURA)) che.append(bottone(v[0], tipo===k?"giallo":"", async()=>{
+        if(await chiedi("/api/apertura",{id:d.id, tipo:k},"Icona")){tipo = k; d.apertura = k; ridisegna()}
+      }));
+      box.append(che);
+    }
+    box.append(disegnini());
+    if(d.icona) box.append(bottone("Usa quella scelta in Aspetto","",async()=>{if(await chiedi("/api/icona",{id:d.id, n:0},"Icona")) await fatto()}));
+  };
+  ridisegna();
+  return box;
 }
 async function rinominaTasti(d){
   const m = el("div","","modulo");
@@ -12346,7 +12554,7 @@ function ultimoMovimento(d){
 function finestra(d, lato){
   const s = el("span","","finestra");
   const tipo = d.apertura || "finestra";
-  s.innerHTML = disegnoApertura(tipo, +(document.documentElement.dataset["icona_"+tipo] || 1), d.contatto, lato);
+  s.innerHTML = disegnoApertura(tipo, numeroDisegno(d,tipo), d.contatto, lato);
   s.title = NOMI_APERTURA[tipo][0]+(d.contatto?" aperta":" chiusa");
   if(tipo==="cancello" || tipo==="basculante") s.title = s.title.slice(0,-1)+"o";
   return s;
@@ -12398,10 +12606,10 @@ function scheda(d, gruppo){
   if(stile==="tessere"){
     const testa = el("div","","testa"), sotto = el("div");
     let icona;
-    if(d.interruttori.length===1){ icona = tasto(d,d.interruttori[0],"tondo",""); icona.innerHTML = d.genere==="luce" ? LAMPADINA : d.genere==="fancoil" ? VENTOLA : d.genere==="valvola" ? VALVOLA : POWER }
+    if(d.interruttori.length===1){ icona = tasto(d,d.interruttori[0],"tondo",""); icona.innerHTML = disegnoDi(d) }
     else{
       icona = el("span","","tondo"+(d.contatto||d.movimento||d.vibrazione?" aperta":""));
-      if(d.contatto!==null) icona.append(finestra(d,30)); else if(d.movimento!==null) icona.append(omino(d,34)); else if(d.vibrazione!=null) icona.append(scuote(d,34)); else if(d.tasto) icona.append(pulsante(d,34)); else icona.innerHTML = d.genere==="valvola" ? VALVOLA : d.tipo==="Gateway" ? RETE : d.interruttori.length ? POWER     // il simbolo di accensione solo se c'è qualcosa da accendere
+      if(d.contatto!==null) icona.append(finestra(d,30)); else if(d.movimento!==null) icona.append(omino(d,34)); else if(d.vibrazione!=null) icona.append(scuote(d,34)); else if(d.tasto) icona.append(pulsante(d,34)); else icona.innerHTML = d.tipo==="Gateway" ? RETE : d.genere==="valvola" || d.interruttori.length ? disegnoDi(d)     // il disegno solo se c'è qualcosa da accendere
         : d.misure.some(m=>m.startsWith("Temperatura") || m.startsWith("Umidità")) ? TERMOMETRO : SENSORE;
     }
     testa.append(icona, menu);
@@ -12490,7 +12698,7 @@ function schedaValvola(d, gruppo){
 
   const stato = !d.ok || d.muta ? "ko" : moto ? "moto" : s.aperta===null ? "boh" : s.aperta ? "si" : "no";
   const q = el("div","","vc-quadrante valv-stato"), icona = el("span","","vc-icona");
-  q.dataset.stato = stato; icona.innerHTML = VALVOLA;
+  q.dataset.stato = stato; icona.innerHTML = disegnoDispositivo("valvola", numeroDisegno(d,"valvola"), stato==="si", 34);
   // l'arco verde dice anche quanto e aperta, se la testina lo fa sapere
   q.style.setProperty("--p", stato==="si" && s.percento!==null ? Math.max(6, s.percento) : 100);
   q.append(el("i","","vc-arco"), icona, el("b", !d.ok ? "OFFLINE" : d.muta ? "NON RISPONDE" : moto ? (s.in_moto ? "IN APERTURA" : "IN CHIUSURA")
@@ -13928,7 +14136,7 @@ const NOMI_ICONE = [["luna","Luna"],["casa","Casa"],["zampa","Zampa (animale in 
 function disegnoSensore(s, lato){
   if(s.tipo!=="porta") return disegnoAllarme(s.tipo==="vibrazione"?"vibrazione":"movimento",lato);
   const x = el("span","","segno-al"), tipo = s.apertura||"porta";
-  x.innerHTML = disegnoApertura(tipo, +(document.documentElement.dataset["icona_"+tipo]||1), !!s.attivo, lato);
+  x.innerHTML = disegnoApertura(tipo, numeroDisegno(s,tipo), !!s.attivo, lato);
   return x;
 }
 // prima di inserire: per ogni sensore non a posto si sceglie se escluderlo; risponde con gli esclusi, o null se si annulla
@@ -13968,6 +14176,9 @@ function paginaAllarme(){
   const scattati = el("div","","al-scattati");
   const riquadri = el("div"); riquadri.id = "al-riquadri";
   radice.append(sopra, scattati, riquadri, apri, bloccate, conf); $("#vista").append(radice);
+  // sul touchscreen della Raspberry l'allarme ha la sua disposizione; telefono, app e computer restano come prima
+  const monitor = document.documentElement.matches("[data-tocco]:not([data-app])");
+  if(monitor){radice.classList.add("c3"); radice.append(tasti)}
   let st = null, fatta = "";
   const aperte = new Set();          // le tendine lasciate aperte restano aperte quando la pagina si ridisegna
   const chiama = async (url, corpo) => {
@@ -13996,7 +14207,195 @@ function paginaAllarme(){
     const c = el("span","","al-giro"); c.append(disegnoAllarme(icona,28));
     b.append(c, el("span",nome,"al-nome")); b.onclick = azione; return b;
   };
+  // ---- touchscreen: stato grande, ultimo allarme, tasti grandi, sensori con "tieni premuto"
+  const sensoriVisibili = () => {
+    const modalita = st.modo ? [st.modo] : ["totale", ...st.conf.parziali.map(x=>x.id)];
+    const scelti = new Set(modalita.flatMap(m=>st.conf.modi[m]||[]));
+    return st.sensori.filter(s=>scelti.has(s.id));
+  };
+  const misuraC3 = () => {          // tutto e disegnato su uno schermo largo 1536 per 960 di altezza utile
+    const d = document.documentElement, z = parseFloat(d.style.zoom)||1, w = innerWidth/z, h = innerHeight/z;
+    const u = d.classList.contains("verticale") ? Math.min(w/800, h/1280) : Math.min(w/1536, h/960);
+    d.style.setProperty("--u3", u+"px");
+    const barra = $("#barra-tocco"), alta = Math.floor(h - radice.offsetTop - (barra ? barra.offsetHeight : 0) - 8);
+    if(alta>200) radice.style.height = alta+"px";
+  };
+  const elencoScattati = (voci, titolo) => {
+    const d = el("dialog","","c3-finestra"), lista = el("div","","c3-lista");
+    lista.append(...voci);
+    const chiudi = () => {d.close(); d.remove()};
+    d.append(el("h3",titolo), lista, bottone("Chiudi","c3-annulla",chiudi));
+    d.addEventListener("cancel", e=>{e.preventDefault(); chiudi()});
+    document.body.append(d); d.showModal();
+  };
+  const ultimoC3 = () => {
+    const titolo = !st.modo ? "Ultimo allarme" : st.fase==="entrata" ? "Disinserisci: rilevato" : "Sensori in allarme";
+    const chi = x => st.sensori.find(y=>y.id===x.id);
+    const memoria = JSON.stringify([titolo, st.scattati, st.scattati.map(x=>{const s = chi(x); return s && s.attivo})]);
+    if(scattati.dataset.memoria===memoria) return;
+    scattati.dataset.memoria = memoria;
+    const riga = x => {
+      const s = chi(x), r = el("div","","c3-riga"), t = el("div"), segno = el("span","","c3-ic");
+      const come = !s || s.attivo===null ? "" : x.tipo==="porta" ? (s.attivo?"ancora aperta":"ora chiusa") : s.attivo ? "ancora attivo" : "ora fermo";
+      segno.append(s ? disegnoSensore(s,34) : disegnoAllarme(x.tipo,34));
+      t.append(el("b",x.nome), el("small",x.ora+(come?" · "+come:""))); r.append(segno, t); return r;
+    };
+    const tutti = st.scattati, corpo = el("div","","c3-righe n"+Math.min(tutti.length,4));
+    if(!tutti.length) corpo.append(el("div","Nessun allarme","c3-vuoto"));
+    else if(tutti.length<=4) corpo.append(...tutti.map(riga));
+    else{
+      const altri = el("button","+ "+(tutti.length-3)+" altri","c3-riga c3-altri"); altri.type = "button";
+      altri.onclick = () => elencoScattati(tutti.map(riga), titolo);
+      corpo.append(...tutti.slice(0,3).map(riga), altri);
+    }
+    scattati.replaceChildren(el("h3",titolo), corpo);
+  };
+  const menuParziali = () => {
+    const d = el("dialog","","c3-finestra c3-menu"), lista = el("div","","c3-modi");
+    const chiudi = () => {d.close(); d.remove()};
+    for(const x of st.conf.parziali){
+      const b = el("button","","c3-voce c-"+x.colore), c = el("span","","c3-giro"), quanti = (st.conf.modi[x.id]||[]).length;
+      b.type = "button"; c.append(disegnoAllarme(x.icona,56));
+      b.append(c, el("b",x.nome), el("i",quanti===1?"1 sensore":quanti+" sensori"));
+      b.onclick = () => {chiudi(); inserisci(x.id)};
+      lista.append(b);
+    }
+    d.append(el("h3","Inserimento parziale"), el("p","Tocca la modalità da inserire"), lista, bottone("Annulla","c3-annulla",chiudi));
+    d.addEventListener("cancel", e=>{e.preventDefault(); chiudi()});
+    document.body.append(d); d.showModal();
+  };
+  const tastiC3 = () => {
+    const parziali = st.conf.parziali, chiave = JSON.stringify([st.modo, parziali]);
+    if(tastiDi===chiave) return;
+    tastiDi = chiave;
+    const inserito = !!st.modo, mio = parziali.find(x=>x.id===st.modo);
+    const tasto = (nome, icona, colore, attivo, spento, azione) => {
+      const b = el("button","","c3-tasto c-"+colore+(attivo?" att":"")); b.type = "button"; b.disabled = spento;
+      const c = el("span","","c3-giro"); c.append(disegnoAllarme(icona,66));
+      b.append(c, el("span",nome,"al-nome")); b.setAttribute("aria-pressed",attivo); b.onclick = azione; return b;
+    };
+    const lista = [tasto("Inserisci totale","chiuso","rosso", st.modo==="totale", inserito && st.modo!=="totale", ()=>{if(!inserito) inserisci("totale")}),
+      tasto("Disinserisci","aperto","verde", !inserito, false, ()=>{if(inserito) disinserisci()})];
+    // una sola modalita parziale: il suo tasto; due o piu: "Parziale", che apre il menu
+    const uno = parziali.length===1 ? parziali[0] : mio;
+    if(uno) lista.push(tasto(uno.nome, uno.icona, uno.colore, st.modo===uno.id, inserito && st.modo!==uno.id, ()=>{if(!inserito) inserisci(uno.id)}));
+    else if(parziali.length) lista.push(tasto("Parziale ▾","casa","viola", false, inserito, menuParziali));
+    tasti.replaceChildren(...lista);
+  };
+  const chiediEsclusione = (s, fuori) => {
+    const d = el("dialog","","c3-finestra c3-scorri"), binario = el("div","","c3-binario"), pomello = el("div","‹ ›","c3-pomello");
+    const chiudi = () => {d.close(); d.remove()};
+    const no = el("button","No","c3-no"); no.type = "button"; no.onclick = chiudi;
+    const si = el("span",fuori?"Riammetti":"Escludi","c3-si");
+    pomello.setAttribute("role","slider"); pomello.tabIndex = 0; pomello.setAttribute("aria-label",(fuori?"Riammetti ":"Escludi ")+s.nome);
+    const conferma = async () => {chiudi(); if(await chiama("/api/allarme/escludi",{id:s.id, escluso:!fuori})) leggi()};
+    let da = null, dove = 0;
+    const corsa = () => (binario.offsetWidth - pomello.offsetWidth)/2 - 8;
+    const posa = x => {dove = x; pomello.style.transform = "translate(calc(-50% + "+x+"px),-50%)"};
+    pomello.onpointerdown = e=>{e.preventDefault(); da = e.clientX; pomello.setPointerCapture(e.pointerId); pomello.style.transition = "none"};
+    pomello.onpointermove = e=>{
+      if(da===null) return;
+      // con la pagina ingrandita il dito si muove in punti dello schermo, il pomello in punti della pagina
+      const z = binario.getBoundingClientRect().width / binario.offsetWidth || 1, c = corsa();
+      posa(Math.max(-c, Math.min(c, (e.clientX-da)/z)));
+    };
+    pomello.onpointerup = () => {
+      if(da===null) return; da = null; pomello.style.transition = "";
+      if(dove>corsa()*.75) conferma(); else if(dove<-corsa()*.75) chiudi(); else posa(0);
+    };
+    pomello.onpointercancel = () => {da = null; pomello.style.transition = ""; posa(0)};
+    pomello.onkeydown = e=>{if(e.key==="ArrowRight") conferma(); else if(e.key==="ArrowLeft") chiudi()};
+    binario.append(no, si, pomello);
+    d.append(el("h3",s.nome), el("p",fuori?"È escluso dall'allarme. Vuoi riammetterlo?":"Vuoi escluderlo dall'allarme?"), binario,
+      el("small","Scorri a destra per "+(fuori?"riammettere":"escludere")+", a sinistra per lasciare com'è"));
+    d.addEventListener("cancel", e=>{e.preventDefault(); chiudi()});
+    document.body.append(d); d.showModal();
+  };
+  const tieniPremuto = (b, fatto) => {       // il cerchio giro intorno alla scheda: quando si chiude, parte la domanda
+    let attesa = 0, anello = null, x0 = 0, y0 = 0;
+    const molla = () => {clearTimeout(attesa); attesa = 0; b.classList.remove("premuto"); if(anello) anello.remove(); anello = null};
+    b.addEventListener("pointerdown", e=>{
+      molla(); x0 = e.clientX; y0 = e.clientY; b.classList.add("premuto");
+      const l = b.offsetWidth+12, a = b.offsetHeight+12;
+      anello = el("span","","c3-anello");
+      anello.innerHTML = '<svg width="'+l+'" height="'+a+'"><rect x="5" y="5" width="'+(l-10)+'" height="'+(a-10)+'" rx="18" pathLength="100"/></svg>';
+      b.append(anello);
+      attesa = setTimeout(()=>{molla(); fatto()}, 900);
+    });
+    b.addEventListener("pointermove", e=>{if(attesa && Math.hypot(e.clientX-x0, e.clientY-y0)>20) molla()});
+    for(const tipo of ["pointerup","pointercancel","pointerleave"]) b.addEventListener(tipo, molla);
+    b.addEventListener("contextmenu", e=>e.preventDefault());
+  };
+  const tesseraC3 = s => {
+    const fuori = st.esclusi.includes(s.id), perOra = st.esclusi_ora.includes(s.id), ritardo = st.fase==="uscita" || st.fase==="entrata";
+    const chiamato = !!st.modo && st.scattati.some(x=>x.id===s.id) && (st.fase==="entrata" || st.fase==="allarme");
+    const che = fuori || perOra ? "escluso" : chiamato ? (ritardo?"ritardo":"rosso") : s.attivo===null ? "ignoto" : s.attivo ? (ritardo?"ritardo":"rosso") : "verde";
+    const b = el("button","","c3-sensore "+che), t = el("span","","c3-testo"), z = stanzaDi(s.id), segno = el("span","","c3-segno");
+    b.type = "button"; b.dataset.id = s.id;
+    const come = fuori ? "Escluso" : perOra ? "Escluso questa volta" : s.attivo===null ? "Nessun dato"
+      : s.tipo==="porta" ? (s.attivo?"Aperto":"Chiuso") : (s.attivo?(s.tipo==="vibrazione"?"Vibrazione":"Movimento"):"Fermo");
+    segno.append(disegnoSensore(s,54));
+    if(z) t.append(el("small",z.nome,"c3-zona"));
+    t.append(el("b",s.nome), el("em",come));
+    b.append(segno, t);
+    if(!st.modo) tieniPremuto(b, ()=>chiediEsclusione(s, fuori));
+    return b;
+  };
+  const grigliaC3 = () => {
+    const visibili = sensoriVisibili(), alto = document.documentElement.classList.contains("verticale");
+    const colonne = alto ? 2 : 4, per = alto ? 8 : 12;
+    const righe = Math.max(2, Math.ceil(Math.min(visibili.length, per)/colonne));
+    const chiave = JSON.stringify([visibili, st.esclusi, st.esclusi_ora, st.modo, st.fase, st.scattati.map(x=>x.id), alto, dati && dati.stanze]);
+    // con il dito su un sensore non si ridisegna
+    if(riquadri.dataset.chiave===chiave || riquadri.querySelector(".premuto")) return;
+    riquadri.dataset.chiave = chiave;
+    radice.style.setProperty("--righe", righe);
+    radice.classList.toggle("fitti", righe>2);
+    const testa = el("div","","c3-capo");
+    testa.append(el("h3","Sensori"), el("i", !visibili.length ? "" : st.modo ? "Con l'allarme inserito non si escludono" : "Tieni premuto un sensore per escluderlo"));
+    if(!visibili.length){
+      riquadri.replaceChildren(testa, el("div", st.sensori.length ? "Nessun sensore scelto: spuntali in Impostazioni allarme da telefono o computer." : "Non ci sono sensori.","c3-vuoto"));
+      return;
+    }
+    const pagine = el("div","","c3-pagine"), punti = el("div","","c3-punti"), prima = riquadri.querySelector(".c3-pagine");
+    const dove = prima ? prima.scrollLeft : 0;
+    for(let i=0;i<visibili.length;i+=per){
+      const g = el("div","","c3-griglia"); g.append(...visibili.slice(i,i+per).map(tesseraC3)); pagine.append(g);
+    }
+    if(pagine.childElementCount>1){
+      for(let i=0;i<pagine.childElementCount;i++) punti.append(el("span","",i?"":"qui"));
+      pagine.onscroll = () => {const n = Math.round(pagine.scrollLeft/pagine.clientWidth); [...punti.children].forEach((p,i)=>p.classList.toggle("qui",i===n))};
+    }
+    riquadri.replaceChildren(testa, pagine, punti);
+    pagine.scrollLeft = dove;
+  };
+  const statoC3 = () => {
+    const m = st.conf.parziali.find(x=>x.id===st.modo);
+    const nome = st.modo==="totale" ? "Totale" : m ? m.nome : "";
+    const ritardo = st.fase==="uscita" || st.fase==="entrata";
+    const colore = st.fase==="spento" ? "verde" : ritardo ? "arancio" : st.fase==="allarme" || st.modo==="totale" ? "rosso" : m ? m.colore : "blu";
+    const icona = st.fase==="spento" ? "aperto" : st.fase==="allarme" ? "campana" : st.fase==="inserito" && m ? m.icona : "chiuso";
+    sopra.dataset.fase = st.fase; sopra.dataset.colore = colore; radice.dataset.fase = st.fase;
+    if(disegnato!==icona){disegnato = icona; cerchio.replaceChildren(disegnoAllarme(icona,124))}
+    const scelti = sensoriVisibili();
+    const nonPronti = scelti.filter(s=>s.attivo && !st.esclusi.includes(s.id)).length;
+    const sorvegliati = scelti.filter(s=>!st.esclusi.includes(s.id) && !st.esclusi_ora.includes(s.id)).length;
+    const [grande, piccola] = st.fase==="spento" ? [["Disinserito"], nonPronti ? (nonPronti===1?"1 sensore non pronto":nonPronti+" sensori non pronti") : "Tutto pronto"]
+      : st.fase==="uscita" ? [["Esci", st.mancano+" s"], "Si inserisce: "+nome]
+      : st.fase==="entrata" ? [["Disinserisci!", st.mancano+" s"], st.causa]
+      : st.fase==="allarme" ? [["ALLARME"], st.causa]
+      : [["Inserito", nome], (st.modo==="totale"?"":"Parziale · ")+(sorvegliati===1?"1 sensore sorvegliato":sorvegliati+" sensori sorvegliati")];
+    scritta.replaceChildren(...grande.map(x=>el("span",x)));
+    scritta.classList.toggle("lunga", grande.some(x=>x.length>11));
+    causa.textContent = piccola;
+    ultimoC3(); tastiC3(); misuraC3(); grigliaC3();
+  };
+  if(monitor){
+    const ridimensiona = () => {if(!radice.isConnected) removeEventListener("resize", ridimensiona); else if(st){misuraC3(); grigliaC3()}};
+    addEventListener("resize", ridimensiona);
+  }
   const stato = () => {
+    if(monitor){statoC3(); return}
     const parziali = st.conf.parziali, m = parziali.find(x=>x.id===st.modo);
     const nome = st.modo==="totale" ? "Totale" : m ? m.nome : "";
     const ritardo = st.fase==="uscita" || st.fase==="entrata";
@@ -14778,6 +15177,28 @@ function paginaIcone(){
       b.onclick = () => {
         document.documentElement.dataset["icona_"+tipo] = n;
         salvaAspetto("icona_"+tipo,String(n));
+        $("#vista").replaceChildren(); disegna();
+      };
+      t.append(b);
+    }
+    r.append(el("h3",plurale), t); $("#vista").append(r);
+  }
+  const h2 = el("h2","Icone dei "); h2.append(el("span","dispositivi","giallo"));
+  $("#vista").append(h2, el("div","Valgono per tutti. Per darne una diversa a un solo dispositivo: in Dashboard apri il suo menu ☰ e tocca Icona.","muto"));
+  for(const [gruppo,[plurale,spento,acceso]] of Object.entries(NOMI_DISEGNI)){
+    const r = el("div","","riquadro"), t = el("div","","icone");
+    const scelta = +(document.documentElement.dataset["icona_"+gruppo] || 1);
+    for(let n=1;n<=4;n++){
+      const b = el("button","","icona"+(scelta===n?" att":""));
+      b.type = "button"; b.setAttribute("aria-pressed",scelta===n); b.setAttribute("aria-label",plurale+", disegno "+n);
+      for(const su of [false,true]){
+        const x = el("span"); x.innerHTML = disegnoDispositivo(gruppo,n,su,44);
+        x.append(el("small",su?acceso:spento)); b.append(x);
+      }
+      b.append(el("b",n+(scelta===n?" · in uso":"")));
+      b.onclick = () => {
+        document.documentElement.dataset["icona_"+gruppo] = n;
+        salvaAspetto("icona_"+gruppo,String(n));
         $("#vista").replaceChildren(); disegna();
       };
       t.append(b);
