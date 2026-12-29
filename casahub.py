@@ -741,10 +741,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.27"
+VERSIONE = "0.2.28"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.28", [("nuovo", "App Android Raptor Hub: la vista del monitor a tutto schermo su telefono e tablet, in verticale e in orizzontale, con il Wi-Fi di casa"),
+                ("migliorato", "La vista del monitor si adatta agli schermi piccoli: tasti in basso con l'icona sopra la scritta e termostati più compatti")]),
     ("0.2.27", [("nuovo", "Monitor DSI: supportato il Waveshare 10,1 pollici, in verticale o in orizzontale, anche capovolto, con la luminosità"),
                 ("nuovo", "Monitor: oltre a Termostato, Allarme ed Energia ci sono le schede Luci e Prese; l'ordine di partenza è Termostato, Allarme, Energia, Luci, Prese"),
                 ("nuovo", "Suoni dei tasti sul monitor: dieci click fra cui scegliere, con volume e uscita, in Impostazioni > Audio"),
@@ -4746,11 +4748,20 @@ def collegato(biscotto):
                 and hmac.compare_digest(mac.encode(), firma(int(scadenza), segreto).encode()))
 
 
+DURATA_APP = 365 * 24 * 3600            # l'app Android chiede la password una volta; si rinnova a ogni apertura
+
+
+def da_app(richiesta):
+    """La richiesta arriva dall'app Android, che si presenta con il suo nome."""
+    return richiesta is not None and "RaptorApp/" in richiesta.headers.get("user-agent", "")
+
+
 def con_biscotto(risposta, richiesta=None):
     breve = di_schermo(richiesta)          # sul monitor l'accesso vale un'ora e non resta salvato
-    scadenza = int(time.time()) + (3600 if breve else DURATA_ACCESSO)
+    durata = DURATA_APP if da_app(richiesta) else DURATA_ACCESSO
+    scadenza = int(time.time()) + (3600 if breve else durata)
     valore = f"{scadenza}.{firma(scadenza, leggi_json(FILE_ACCESSO, {})['segreto'])}"
-    risposta.set_cookie("casa", valore, max_age=None if breve else DURATA_ACCESSO, httponly=True, samesite="strict")
+    risposta.set_cookie("casa", valore, max_age=None if breve else durata, httponly=True, samesite="strict")
     return risposta
 
 
@@ -6502,10 +6513,11 @@ def api_disinserisci(p: Pin, x_casa: str = Header(default=""), richiesta: Reques
     controlla_origine(x_casa)
     with allarme_blocco:
         a = leggi_allarme()
-        if dallo_schermo(richiesta) and not a["pin"] and not conf_schermo()["senza_pin"]:
+        if (dallo_schermo(richiesta) or da_app(richiesta)) and not a["pin"] and not conf_schermo()["senza_pin"]:
             raise HTTPException(403, "Per disinserire da questo schermo serve un PIN: impostalo dal telefono, in Allarme > Impostazioni allarme")
         controlla_pin(a, p.pin)
-        disinserisci(a, ("dallo schermo" if dallo_schermo(richiesta) else "dal pannello") + (" con PIN" if a["pin"] else ""))
+        chi = "dallo schermo" if dallo_schermo(richiesta) else "dall'app" if da_app(richiesta) else "dal pannello"
+        disinserisci(a, chi + (" con PIN" if a["pin"] else ""))
         salva_allarme(a)
     return {"ok": True}
 
@@ -7184,8 +7196,12 @@ def con_tema_monitor(testo):
 @app.get("/schermo", response_class=HTMLResponse)
 def pagina_schermo_touch(richiesta: Request = None):
     """Il pannello come lo vede il monitor: solo termostato, energia e allarme, con tasti da dito."""
-    testo = con_tema_monitor(vesti(PAGINA)).replace('<html lang="it" ', '<html lang="it" data-tocco ', 1)
-    risposta = HTMLResponse(testo.replace("</body></html>", SCHERMO_EXTRA.replace("__CARATTERE__", CARATTERE_MONITOR) + "</body></html>"))
+    app_ = da_app(richiesta)
+    testo = con_tema_monitor(vesti(PAGINA)).replace('<html lang="it" ', '<html lang="it" data-tocco data-app ' if app_ else '<html lang="it" data-tocco ', 1)
+    extra = SCHERMO_EXTRA.replace("__CARATTERE__", CARATTERE_MONITOR) + (APP_SCHERMO if app_ else "")
+    risposta = HTMLResponse(testo.replace("</body></html>", extra + "</body></html>"))
+    if app_:
+        con_biscotto(risposta, richiesta)          # finche l'app si usa, non chiede piu la password
     if richiesta is not None and da_dentro(richiesta):
         # tornando allo schermo si esce sempre dal pannello completo; il segno dice alle altre pagine che sono sul monitor
         risposta.delete_cookie("casa")
@@ -7462,11 +7478,23 @@ def api_foto(nome: str):
     return FileResponse(CARTELLA_FOTO / nome, media_type="image/jpeg")
 
 
+def conf_app(conf, richiesta):
+    """Sull'app non contano le scelte fatte per il monitor collegato alla Raspberry: sempre acceso, tutte le schede."""
+    conf = dict(conf, attivo=True, sezioni=list(conf["ordine"]), grandezza="auto", scorri="animato", mouse=True)
+    if "RaptorSaver" in richiesta.headers.get("user-agent", ""):
+        conf["fermo"] = "orologio"
+    else:
+        conf.update(fermo="", notte=False)
+    return conf
+
+
 @app.get("/api/schermo")
 def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
     """Quello che il monitor deve sapere di continuo."""
     conf, adesso = conf_schermo(), datetime.datetime.now()
-    if (dallo_schermo(richiesta) or di_schermo(richiesta)) and l:
+    if da_app(richiesta):
+        conf = conf_app(conf, richiesta)
+    elif (dallo_schermo(richiesta) or di_schermo(richiesta)) and l:
         schermo_visto.update(quando=time.time(), l=l, a=a)
         if t:          # il monitor ha ricevuto un tocco vero (non un mouse)
             schermo_visto["tocco"] = True
@@ -8163,7 +8191,8 @@ SCHERMO_EXTRA = r"""<style>
  html[data-tocco].bassissimo .manopola{max-width:200px} html.bassissimo dialog.tastierino h3{display:none} html.bassissimo dialog.tastierino .btn{min-height:52px}
  /* monitor in verticale: termometri a due colonne, e nello screensaver l'ora in alto e le stanze due per riga.
     Qui --u e un punto del disegno su 800x1280 */
- html[data-tocco].verticale #zone.tante>.zona,html[data-tocco][data-colonne].verticale #zone.tante>.zona{flex:0 0 calc((100% - 16px)/2);min-width:0}
+ html[data-tocco].verticale #zone>.zona,html[data-tocco][data-colonne].verticale #zone.tante>.zona{flex:0 0 calc((100% - 16px)/2);min-width:0}
+ @media (max-width:520px){html[data-tocco].verticale #zone>.zona{flex:0 0 100%}}
  html.verticale #riposo.casa .zona-ora{bottom:calc(var(--u)*(var(--righe,3)*233 + 60))}
  html.verticale #riposo .stanze{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:calc(var(--u)*215);gap:calc(var(--u)*18) calc(var(--u)*26);left:calc(var(--u)*36);right:calc(var(--u)*36);bottom:calc(var(--u)*36);height:auto}
  html.verticale #riposo .stanze[hidden]{display:none}
@@ -8172,6 +8201,27 @@ SCHERMO_EXTRA = r"""<style>
  html.verticale #riposo .stanze .um{font-size:calc(var(--u)*22)} html.verticale #riposo .stanze .resta{font-size:calc(var(--u)*32)}
  html.verticale #riposo .stanze svg{width:calc(var(--u)*24);height:calc(var(--u)*30)}
  html.verticale #riposo .detto{bottom:calc(var(--u)*(var(--righe,3)*233 + 40));white-space:normal;text-align:center}
+ /* telefono: tasti in basso con l'icona sopra la scritta, rotellina piccola, termostati compatti */
+ @media (max-width:760px){
+  html[data-tocco] #barra-tocco,html[data-tocco] #barra-tocco.tante{gap:4px;padding:6px 6px 8px}
+  html[data-tocco] #barra-tocco button,html[data-tocco] #barra-tocco.tante button{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:3px;height:60px;min-height:58px;padding:0 2px;border-radius:16px}
+  html[data-tocco] #barra-tocco svg{width:24px;height:24px}
+  html[data-tocco] #barra-tocco button span{font-size:12px;line-height:1.1}
+ }
+ @media (max-width:720px){
+  html[data-tocco] #rotella{width:46px;height:46px;top:16px;right:14px} html[data-tocco] #rotella svg{width:26px;height:26px}
+  html[data-tocco] #generale .riquadro{padding-right:64px}
+  html[data-tocco] #generale .btn.gelo{min-width:44px;padding:0 10px}
+  html[data-tocco] #generale .btn.gelo .lungo{display:none} html[data-tocco] #generale .btn.gelo .corto{display:inline;font-size:0} html[data-tocco] #generale .btn.gelo .corto::before{content:"❄";font-size:20px}
+  html[data-tocco] #zone .zona .btn{padding-left:4px;padding-right:4px;font-size:12px}
+  html[data-tocco] #zone .zona .frecce .btn{font-size:26px}
+ }
+ @media (max-width:520px){
+  html[data-tocco] #zone>.zona{gap:4px;padding:8px} html[data-tocco] #zone .zona .capo{min-height:44px;gap:2px}
+  html[data-tocco] #zone .manopola{max-width:200px}
+  html[data-tocco] #zone .frecce .btn{width:46px;height:46px;min-width:46px;min-height:46px}
+  html[data-tocco] #zone .zona .btn:not(.frecce .btn){min-height:44px}
+ }
 </style>
 <script>
 (()=>{
@@ -8546,7 +8596,9 @@ SCHERMO_EXTRA = r"""<style>
   };
   const senti = async () => {
     try{
-      const j = await (await fetch("/api/schermo?l="+innerWidth+"&a="+innerHeight+(toccato?"&t=1":""),{cache:"no-store"})).json();
+      const risposta = await fetch("/api/schermo?l="+innerWidth+"&a="+innerHeight+(toccato?"&t=1":""),{cache:"no-store"});
+      if(risposta.status===401){location.href = "/accesso"; return}
+      const j = await risposta.json();
       if(versione && j.versione!==versione){location.reload(); return}      // Raptor Hub aggiornato
       versione = j.versione; conf = j.conf; notte = j.notte; gradi = j.temperature||[];
       if(!Object.keys(inCorso).length) stanze = arrivate(j.stanze||[]);
@@ -8568,6 +8620,63 @@ SCHERMO_EXTRA = r"""<style>
   misura();
   setInterval(regola,1000);
   senti();
+})();
+</script>"""
+
+
+APP_SCHERMO = r"""<style>
+ @media (max-height:520px) and (orientation:landscape){
+  html[data-app] main{padding-top:4px!important;padding-bottom:58px!important} html[data-app] header{display:none!important}
+  html[data-app] #rotella{width:44px;height:40px;top:10px;right:16px}
+  html[data-app] #generale .riquadro{padding:4px 70px 4px 12px}
+  html[data-app] #generale .btn,html[data-app] #generale .seg button{min-height:40px}
+  html[data-app] #zone-riquadro{margin:4px 0}
+  html[data-app] #zone .zona{gap:2px;padding:6px} html[data-app] #zone .zona .capo{min-height:36px;gap:0}
+  html[data-app] #zone .manopola{max-width:136px}
+  html[data-app] #zone .zona .muto,html[data-app] #zone .zona .manopola~.stato-d,html[data-app] #zone .zona .manopola~div>.stato-d,html[data-app] #zone .zona .piede{display:none}
+  html[data-app] #zone .frecce .btn{width:38px;height:38px;min-width:38px;min-height:38px}
+  html[data-app] #zone .zona .btn:not(.frecce .btn){min-height:36px;padding-left:4px;padding-right:4px;font-size:12px}
+  html[data-app] #barra-tocco{padding:3px 8px} html[data-app] #barra-tocco button{min-height:46px;height:46px}
+ }
+ dialog.menu-app{width:min(340px,92vw);text-align:center} dialog.menu-app .btn{display:block;width:100%;margin:10px 0 0;min-height:56px}
+ #persa{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:120;width:max-content;max-width:92vw;padding:12px 18px;border-radius:14px;background:#5a1620;color:#fff;font-weight:700;text-align:center}
+ #persa[hidden]{display:none}
+</style>
+<script>
+(()=>{
+  // la rotellina: il pannello completo oppure le scelte dell'app (indirizzo, schermo acceso, screensaver)
+  document.getElementById("rotella").onclick = () => {
+    const d = el("dialog","","menu-app");
+    const chiudi = () => {d.close(); d.remove()};
+    const no = bottone("Annulla","",chiudi); no.dataset.annulla = "1";
+    d.append(el("h3","Raptor Hub"), bottone("Pannello completo","giallo",()=>{location.href = "/"}),
+      bottone("Impostazioni dell'app","",()=>{chiudi(); location.href = "raptorapp://impostazioni"}), no);
+    d.addEventListener("cancel", e=>{e.preventDefault(); chiudi()});
+    document.body.append(d); d.showModal();
+  };
+  // senza risposta si dice subito: i dati sullo schermo potrebbero essere vecchi
+  const persa = el("div","La Raspberry non risponde: controlla il Wi-Fi di casa"); persa.id = "persa"; persa.hidden = true; persa.setAttribute("role","alert");
+  document.body.append(persa);
+  let mancate = 0;
+  const prova = async () => {
+    const stop = new AbortController(), tempo = setTimeout(()=>stop.abort(), 6000);
+    try{ await fetch("/api/schermo",{cache:"no-store", signal:stop.signal}); mancate = 0 }catch(e){ mancate++ }
+    clearTimeout(tempo); persa.hidden = mancate<2;
+    setTimeout(prova, 5000);
+  };
+  prova();
+})();
+</script>"""
+
+
+APP_PANNELLO = r"""<style>
+ #allo-schermo-app{position:fixed;left:12px;bottom:12px;z-index:60;display:flex;align-items:center;min-height:48px;padding:0 18px;border-radius:24px;border:2px solid var(--accento);background:var(--card);color:var(--testo);font-weight:800;text-decoration:none;box-shadow:0 8px 24px #0006}
+</style>
+<script>
+(()=>{
+  if(location.pathname==="/accesso") return;
+  const a = document.createElement("a"); a.id = "allo-schermo-app"; a.href = "/schermo"; a.textContent = "← Schermo";
+  document.body.append(a);
 })();
 </script>"""
 
@@ -9978,7 +10087,7 @@ $("form").onsubmit = async e => {
   if(nuova && $("#pw").value !== $("#pw2").value){$("#errore").textContent="Le due password sono diverse"; return}
   try{
     const r = await fetch("/accesso",{method:"POST",headers:{"Content-Type":"application/json","X-Casa":"1"},body:JSON.stringify({password:$("#pw").value})});
-    if(r.ok){location.href="/"; return}
+    if(r.ok){location.href = navigator.userAgent.includes("RaptorApp/") ? "/schermo" : "/"; return}
     const j = await r.json().catch(()=>({})); $("#errore").textContent = j.detail || "Errore";
   }catch(x){$("#errore").textContent="Sistema non raggiungibile"}
 };
@@ -14864,6 +14973,8 @@ def pagina(richiesta: Request = None):
 
 def sul_monitor(testo, richiesta):
     """Sul monitor alle pagine si aggiungono tastiera a schermo, tasto per tornare indietro e uscita automatica."""
+    if da_app(richiesta) and not di_schermo(richiesta):
+        return con_tema_monitor(testo).replace("</body></html>", APP_PANNELLO + "</body></html>")
     return con_tema_monitor(testo).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>") if di_schermo(richiesta) else testo
 
 

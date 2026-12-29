@@ -51,6 +51,15 @@ Apri `http://IP-DEL-RASPBERRY:60000` e scegli la password del pannello (almeno 6
 Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in **Impostazioni → Uscita video**.
 Per il monitor **DSI** il comando finisce con `--installa-schermo --dsi`: va lanciato solo con il monitor collegato, poi si riavvia (`sudo reboot`). Per annullare: `--senza-dsi`.
 
+## App Android
+
+La vista del monitor a tutto schermo su telefono e tablet, in verticale e in orizzontale. Funziona con il Wi-Fi di casa.
+
+1. Dal telefono scarica [RaptorHub.apk](https://github.com/Federiko78/Raptor-HUB-Zigbee/raw/main/android/RaptorHub.apk) e aprilo (Android chiede di consentire l'installazione).
+2. Scrivi l'indirizzo della Raspberry, poi la password del pannello: la chiede solo la prima volta.
+
+Serve Raptor Hub 0.2.28 o successivo. La rotellina apre il pannello completo e le impostazioni dell'app.
+
 ## Aggiornamento
 
 **Dal pannello:** Manutenzione → **Cerca aggiornamento** → **Installa e riavvia**. La versione nuova viene presa direttamente da questo repository, controllata e installata. Serve che il repository sia pubblico.
