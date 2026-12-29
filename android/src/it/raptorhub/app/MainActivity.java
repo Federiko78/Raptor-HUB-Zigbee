@@ -29,7 +29,10 @@ import java.io.InputStream;
 
 /** La vista del monitor di Raptor Hub, a tutto schermo. La pagina sta sulla Raspberry: l'app la mostra soltanto. */
 public class MainActivity extends Activity {
-    private static final int SCELTA_FILE = 1;
+    private static final int SCELTA_FILE = 1, CHIEDI_NOTIFICHE = 2;
+    static volatile boolean visibile;        // con l'app davanti, l'allarme si mostra subito a tutto schermo
+    private boolean chiestiPermessi;
+    private String vaiA;                     // scheda da aprire appena la vista e pronta
     private static final String PANNELLO_MINIMO = "0.2.29";   // dalla quale la vista si adatta a telefono e tablet
     private boolean avvisatoVecchio;
     private SharedPreferences scelte;
@@ -54,6 +57,7 @@ public class MainActivity extends Activity {
         scheda = preparaScheda();
         tutto.addView(scheda, new FrameLayout.LayoutParams(-1, -1));
         setContentView(tutto);
+        vaiA = getIntent().getStringExtra("vai");
         if (indirizzo().isEmpty()) mostra("primo");
         else { applica(); apri(); }
     }
@@ -98,7 +102,11 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v, String url) {
                 if (!fallita && modo.equals("errore")) nascondi();
                 CookieManager.getInstance().flush();
-                if (!fallita && "/schermo".equals(Uri.parse(url).getPath())) controllaPannello();
+                if (!fallita && "/schermo".equals(Uri.parse(url).getPath())) {
+                    controllaPannello();
+                    apriScheda();
+                    preparaAllarmi();
+                }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -117,6 +125,87 @@ public class MainActivity extends Activity {
                 avvisa("Per scaricare i file apri il pannello dal browser");
             }
         });
+    }
+
+    /** Dalla notifica dell'allarme si arriva direttamente alla scheda per disinserire. */
+    private void apriScheda() {
+        if (!"allarme".equals(vaiA)) return;
+        vaiA = null;
+        web.evaluateJavascript("(function prova(n){var t=[].slice.call(document.querySelectorAll('#barra-tocco button'))"
+                + ".filter(function(b){return /allarme/i.test(b.textContent)})[0];"
+                + "if(t)t.click();else if(n<20)setTimeout(function(){prova(n+1)},250)})(0)", null);
+    }
+
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        String dove = i.getStringExtra("vai");
+        if (dove == null || indirizzo().isEmpty()) return;
+        vaiA = dove;
+        String url = web.getUrl();
+        if (modo.isEmpty() && url != null && "/schermo".equals(Uri.parse(url).getPath())) apriScheda();
+        else { nascondi(); apri(); }
+    }
+
+    /** Chiede alla Raspberry come arriva l'allarme e, se tocca all'app, si mette in ascolto. */
+    private void preparaAllarmi() {
+        final android.content.Context qui = getApplicationContext();
+        final String prima = scelta(qui);
+        new Thread() {
+            @Override public void run() {
+                try {
+                    new Ascolto(lettore(qui)).chiediRaspberry(0);
+                } catch (IOException ignorata) {            // pannello vecchio o Raspberry lontana: vale la scelta di prima
+                } catch (JSONException ignorata) { }
+                dopo.post(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        Avvisi.avvia(qui);
+                        if (Avvisi.vuole(qui) && !prima.equals(scelta(qui)))      // scelta nuova: si cambia subito strada
+                            qui.startService(new Intent(qui, AvvisiService.class).setAction(AvvisiService.RINFRESCA));
+                        if (Avvisi.vuole(qui) && !chiestiPermessi && modo.isEmpty()
+                                && (!Avvisi.puoNotificare(qui) || !Avvisi.senzaRisparmio(qui))) {
+                            chiestiPermessi = true;
+                            mostra("permessi");
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private static String scelta(android.content.Context c) {
+        return Avvisi.scelte(c).getString("via", "") + " " + Avvisi.scelte(c).getString("canale", "");
+    }
+
+    /** Per leggere la scelta del pannello senza far suonare niente: a quello pensa il servizio. */
+    private static Ascolto.Ospite lettore(final android.content.Context c) {
+        return new Ascolto.Ospite() {
+            @Override public String indirizzo() { return leggi("indirizzo"); }
+            @Override public String biscotto() { return Avvisi.biscotto(c); }
+            @Override public String telefono() { return Avvisi.telefono(c); }
+            @Override public String leggi(String k) { return Avvisi.scelte(c).getString(k, ""); }
+            @Override public void scrivi(String k, String v) {
+                if (k.equals("via") || k.equals("server") || k.equals("canale") || k.equals("pannello") || k.equals("ultimo") || k.equals("dal"))
+                    Avvisi.scelte(c).edit().putString(k, v).commit();
+            }
+            @Override public void suona(String sigla, String titolo, String testo) { }
+            @Override public void ferma(String sigla) { }
+            @Override public void stato(int stato) { }
+        };
+    }
+
+    private void chiediRisparmio() {
+        if (Avvisi.senzaRisparmio(this)) return;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException e) { avvisa("Togli il risparmio batteria per Raptor Hub dalle impostazioni di Android"); }
+    }
+
+    @Override public void onRequestPermissionsResult(int richiesta, String[] quali, int[] esiti) {
+        if (richiesta != CHIEDI_NOTIFICHE) return;
+        if (!Avvisi.puoNotificare(this)) avvisa("Senza notifiche l'allarme non compare: attivale dalle impostazioni di Android");
+        chiediRisparmio();
     }
 
     /** Con un pannello vecchio le scritte si sovrappongono: meglio dirlo. */
@@ -161,7 +250,7 @@ public class MainActivity extends Activity {
         if (scelte.getBoolean("acceso", tablet())) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String base = WebSettings.getDefaultUserAgent(this);
-        web.getSettings().setUserAgentString(base + " RaptorApp/1.2" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
+        web.getSettings().setUserAgentString(base + " RaptorApp/1.3" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
     }
 
     private void apri() {
@@ -204,6 +293,8 @@ public class MainActivity extends Activity {
             dati.put("indirizzo", indirizzo());
             dati.put("acceso", scelte.getBoolean("acceso", tablet()));
             dati.put("saver", scelte.getBoolean("saver", tablet()));
+            dati.put("avvisi", Avvisi.accesi(this));
+            dati.put("situazione", Avvisi.vuole(this) ? AvvisiService.situazione : "");
             InputStream f = getAssets().open("app.html");
             ByteArrayOutputStream tutto = new ByteArrayOutputStream();
             byte[] pezzo = new byte[4096];
@@ -230,6 +321,11 @@ public class MainActivity extends Activity {
     private void comando(Uri c) {
         String cosa = c.getHost();
         if ("riprova".equals(cosa)) apri();
+        else if ("permessi".equals(cosa)) {
+            nascondi();
+            if (!Avvisi.puoNotificare(this)) requestPermissions(new String[]{Avvisi.NOTIFICHE}, CHIEDI_NOTIFICHE);
+            else chiediRisparmio();
+        }
         else if ("cambia".equals(cosa)) { dopo.removeCallbacks(riprova); mostra("indirizzo"); }
         else if ("annulla".equals(cosa)) {
             boolean daErrore = modo.equals("indirizzo");
@@ -244,7 +340,11 @@ public class MainActivity extends Activity {
             }
             if (c.getQueryParameter("acceso") != null) e.putBoolean("acceso", "1".equals(c.getQueryParameter("acceso")));
             if (c.getQueryParameter("saver") != null) e.putBoolean("saver", "1".equals(c.getQueryParameter("saver")));
+            if (c.getQueryParameter("avvisi") != null) e.putBoolean("avvisi", "1".equals(c.getQueryParameter("avvisi")));
+            if (nuovo != null && !pulito(nuovo).equals(indirizzo())) e.remove("via").remove("canale").remove("biscotto").remove("ultimo").remove("dal");
             e.apply();
+            chiestiPermessi = false;
+            Avvisi.avvia(this);
             nascondi();
             applica();
             apri();
@@ -266,7 +366,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (modo.equals("impostazioni") || modo.equals("vecchio")) { nascondi(); return; }
+        if (modo.equals("impostazioni") || modo.equals("vecchio") || modo.equals("permessi")) { nascondi(); return; }
         if (modo.equals("indirizzo")) { comando(Uri.parse("raptorapp://annulla")); return; }
         String url = web.getUrl();
         String percorso = url == null ? null : Uri.parse(url).getPath();
@@ -277,12 +377,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        visibile = true;
         web.onResume();
         tuttoSchermo();
         if (modo.equals("errore") && !indirizzo().isEmpty()) apri();
     }
 
     @Override protected void onPause() {
+        visibile = false;
         dopo.removeCallbacks(riprova);
         CookieManager.getInstance().flush();
         web.onPause();

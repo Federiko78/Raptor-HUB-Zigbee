@@ -6,7 +6,9 @@ cd "$(dirname "$0")"
 PIATTAFORMA=${PIATTAFORMA:-/usr/lib/android-sdk/platforms/android-23/android.jar}
 CHIAVE=${CHIAVE:-chiave.jks}
 L=$(mktemp -d)
-javac -nowarn -source 8 -target 8 -encoding utf-8 -classpath "$PIATTAFORMA" -d "$L/classi" src/it/raptorhub/app/*.java
+mkdir "$L/gen"
+aapt package -f -m -J "$L/gen" -M AndroidManifest.xml -S res -I "$PIATTAFORMA"
+javac -nowarn -source 8 -target 8 -encoding utf-8 -classpath "$PIATTAFORMA" -d "$L/classi" src/it/raptorhub/app/*.java "$L/gen/it/raptorhub/app/R.java"
 dalvik-exchange --dex --min-sdk-version=24 --output="$L/classes.dex" "$L/classi"
 aapt package -f -M AndroidManifest.xml -S res -A assets -I "$PIATTAFORMA" -F "$L/senza.apk"
 (cd "$L" && aapt add senza.apk classes.dex >/dev/null)

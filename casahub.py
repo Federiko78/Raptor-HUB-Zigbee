@@ -5,6 +5,7 @@ Va messo nella stessa cartella di devices.json (creato da "python -m tinytuya wi
 Avvio:  python casa.py   ->   http://IP_DELLA_RASPBERRY:60000
 """
 import ast
+import asyncio
 import base64
 import calendar
 import concurrent.futures
@@ -741,10 +742,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.30"
+VERSIONE = "0.2.31"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.31", [("nuovo", "Notifiche, Allarme che suona: scegli come arriva. Solo Tailscale (dalla Raspberry all'app Raptor Hub), ntfy + Tailscale, oppure l'app ntfy come prima"),
+                ("nuovo", "App Android 1.3: suona lei l'allarme, anche a schermo spento, con Silenzia e Apri per disinserire; non serve più l'app ntfy"),
+                ("nuovo", "App Android 1.3: avvisa se per qualche minuto non riesce a ricevere gli allarmi")]),
     ("0.2.30", [("corretto", "Sul monitor e sull'app il click suona solo quando premi davvero un tasto: non più scorrendo le schede o toccando i gradi"),
                 ("migliorato", "Spostando il pallino del termostato si sente uno scatto a ogni mezzo grado"),
                 ("migliorato", "App Android: lo screensaver non si chiude più scorrendo il dito; per entrare si tiene premuto un secondo e mezzo"),
@@ -1327,6 +1331,17 @@ def invia_telegram(testo):
 
 
 suoneria_blocco = threading.Lock()
+VIE_AVVISI = ("diretta", "app", "ntfy")      # app Raptor Hub dalla Raspberry, app tramite ntfy, app ntfy
+avvisi_versione = [int(time.time())]         # cambia a ogni novita: chi aspetta risponde subito
+telefoni_in_ascolto = {}                     # sigla del telefono -> ultima volta che si e fatto sentire
+
+
+def via_avvisi(conf):
+    return conf.get("via") if conf.get("via") in VIE_AVVISI else "ntfy"
+
+
+def novita_avvisi():
+    avvisi_versione[0] += 1
 
 
 def invia_ntfy(titolo, testo, sigla=""):
@@ -1350,12 +1365,15 @@ def chiedi_ntfy(richiesta):
         raise RuntimeError("ntfy non raggiungibile: il sistema e collegato a internet?")
 
 
-def nuovo_squillo():
+def nuovo_squillo(titolo="", testo="", prova=False):
     """Il nome di una notifica che suona, tenuto da parte finche non viene fermata (anche dopo un riavvio)."""
     sigla = "allarme-" + secrets.token_hex(8)
     with suoneria_blocco:
         conf = leggi_json(FILE_NTFY, {})
-        scrivi_riservato(FILE_NTFY, dict(conf, squilli=(conf.get("squilli", []) + [sigla])[-10:]))
+        voce = {"sigla": sigla, "titolo": titolo, "testo": testo, "ora": int(time.time()), "prova": prova}
+        scrivi_riservato(FILE_NTFY, dict(conf, squilli=(conf.get("squilli", []) + [sigla])[-10:],
+                                         suonano=(conf.get("suonano", []) + [voce])[-10:]))
+    novita_avvisi()
     return sigla
 
 
@@ -1373,9 +1391,13 @@ def ferma_squilli():
     with suoneria_blocco:
         conf = leggi_json(FILE_NTFY, {})
         sigle = conf.pop("squilli", [])
+        conf.pop("suonano", None)
         if not sigle:
             return False
         scrivi_riservato(FILE_NTFY, conf)
+    novita_avvisi()
+    if via_avvisi(conf) == "diretta":
+        return True          # nessun servizio esterno: l'app lo vede chiedendo alla Raspberry
 
     def manda():
         for _ in range(12):
@@ -5860,21 +5882,60 @@ def nome_canale():
 
 class Suoneria(BaseModel):
     attivo: bool
+    via: str = ""
+
+
+def telefoni_recenti(via):
+    limite = time.time() - (90 if via == "diretta" else 700)       # con ntfy l'app passa ogni pochi minuti
+    return sum(1 for quando in telefoni_in_ascolto.values() if quando > limite)
 
 
 @app.get("/api/ntfy")
 def api_ntfy():
     conf = leggi_json(FILE_NTFY, {})       # il nome si vede solo dopo il login: va scritto nell'app
-    return {"attivo": bool(conf.get("attivo")), "nome": conf.get("nome", "")}
+    via = via_avvisi(conf)
+    return {"attivo": bool(conf.get("attivo")), "nome": conf.get("nome", ""), "via": via,
+            "telefoni": telefoni_recenti(via)}
+
+
+def stato_avvisi():
+    """Quello che serve all'app per suonare: la strada scelta e, se e diretta, cio che sta suonando."""
+    conf = leggi_json(FILE_NTFY, {})
+    via = via_avvisi(conf) if conf.get("attivo") else ""
+    ora = time.time()
+    suonano = [{k: x[k] for k in ("sigla", "titolo", "testo")} for x in conf.get("suonano", [])
+               if not (x.get("prova") and ora - x.get("ora", 0) > 120)] if via == "diretta" else []
+    return {"versione": avvisi_versione[0], "via": via, "server": NTFY if via == "app" else "",
+            "canale": conf.get("nome", "") if via == "app" else "", "suonano": suonano, "pannello": nome_pannello()}
+
+
+@app.get("/api/app/avvisi")
+async def api_app_avvisi(da: int = 0, attesa: int = 0, tel: str = ""):
+    """L'app aspetta qui (fino a 55 secondi) che ci sia una novita: l'allarme arriva subito."""
+    fine = time.monotonic() + max(0, min(attesa, 55))
+    while True:
+        if re.fullmatch(r"[a-z0-9]{8,32}", tel):
+            if tel not in telefoni_in_ascolto and len(telefoni_in_ascolto) >= 50:
+                telefoni_in_ascolto.clear()
+            telefoni_in_ascolto[tel] = time.time()
+        if da != avvisi_versione[0] or time.monotonic() >= fine:
+            return stato_avvisi()
+        await asyncio.sleep(0.4)
 
 
 @app.post("/api/ntfy")
 def api_salva_ntfy(n: Suoneria, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
-    if not n.attivo:
+    if n.via and n.via not in VIE_AVVISI:
+        raise HTTPException(400, "Scelta non valida")
+    prima = leggi_json(FILE_NTFY, {})
+    via = n.via or (prima.get("via") if prima.get("via") in VIE_AVVISI else "ntfy" if prima.get("nome") else "app")
+    if not n.attivo or via != via_avvisi(prima):
         ferma_squilli()
-    conf = leggi_json(FILE_NTFY, {})
-    scrivi_riservato(FILE_NTFY, dict(conf, attivo=n.attivo, nome=conf.get("nome") or nome_canale()))
+    with suoneria_blocco:
+        conf = leggi_json(FILE_NTFY, {})
+        scrivi_riservato(FILE_NTFY, dict(conf, attivo=n.attivo, via=via, nome=conf.get("nome") or nome_canale()))
+    novita_avvisi()
     return api_ntfy()
 
 
@@ -5883,17 +5944,24 @@ def api_nuovo_ntfy(x_casa: str = Header(default="")):
     controlla_origine(x_casa)
     ferma_squilli()
     conf = leggi_json(FILE_NTFY, {})
-    scrivi_riservato(FILE_NTFY, {"attivo": bool(conf.get("attivo")), "nome": nome_canale()})
+    scrivi_riservato(FILE_NTFY, {"attivo": bool(conf.get("attivo")), "via": via_avvisi(conf), "nome": nome_canale()})
+    novita_avvisi()
     return api_ntfy()
 
 
 @app.post("/api/ntfy/prova")
 def api_prova_ntfy(x_casa: str = Header(default="")):
     controlla_origine(x_casa)
-    try:
-        invia_ntfy(f"Prova da {nome_pannello()}", "Cosi suona l'allarme. Chiudi la notifica per farlo smettere.", nuovo_squillo())
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    titolo, testo = f"Prova da {nome_pannello()}", "Cosi suona l'allarme. Chiudi la notifica per farlo smettere."
+    via = via_avvisi(leggi_json(FILE_NTFY, {}))
+    if via != "ntfy":
+        testo = "Cosi suona l'allarme. Premi Silenzia per farlo smettere."
+    sigla = nuovo_squillo(titolo, testo, prova=True)
+    if via != "diretta":
+        try:
+            invia_ntfy(titolo, testo, sigla)
+        except RuntimeError as e:
+            raise HTTPException(502, str(e))
     return {"messaggio": "Avviso inviato: il telefono deve suonare."}
 
 
@@ -6192,7 +6260,10 @@ def scelte_avvisi_allarme():
 
 
 def suona_telefono(testo):
-    nome, sigla = nome_pannello(), nuovo_squillo()
+    nome = nome_pannello()
+    sigla = nuovo_squillo(f"ALLARME {nome}", testo)
+    if via_avvisi(leggi_json(FILE_NTFY, {})) == "diretta":
+        return
 
     def manda():
         for _ in range(12):
@@ -10391,6 +10462,11 @@ PAGINA = """<!doctype html>
  .riga-menu.su .leva-menu i{background:var(--verde)} .riga-menu.su .leva-menu i::after{left:23px}
  #suoneria a.btn{text-decoration:none;display:inline-flex;align-items:center}
  #suoneria li{margin:4px 0}
+#suoneria .vie{display:grid;gap:8px;margin:12px 0 4px}
+#suoneria .via{display:block;width:100%;text-align:left;padding:11px 14px;border:2px solid var(--bordo-btn);border-radius:12px;background:var(--btn);color:var(--testo);font:inherit;cursor:pointer}
+#suoneria .via b{display:block} #suoneria .via span{display:block;margin-top:3px;font-size:.9em;color:var(--muto2)}
+#suoneria .via[aria-checked="true"]{border-color:var(--accento);background:var(--scelto)}
+#suoneria .collegati{margin-bottom:10px}
  .c-grigio{--al:#808791}
  .voce-reg.allarme{border-left:5px solid var(--al);padding-left:8px} .voce-reg.allarme div{color:var(--al);font-weight:700}
  .reg-giorni{margin-top:0} .reg-scelta{display:flex;gap:8px;margin-bottom:10px} .reg-scelta input{flex:1;min-width:0;text-align:center}
@@ -13749,7 +13825,7 @@ function paginaNotifiche(){
 }
 function riquadroSuoneria(){
   const r = el("div","","riquadro"), stato = el("div","Controllo..."), corpo = el("div"); r.id = "suoneria";
-  r.append(el("h3","Allarme che suona (app ntfy)"), stato, corpo);
+  r.append(el("h3","Allarme che suona sul telefono"), stato, corpo);
   const chiama = async (url, dati) => {
     try{
       const x = await invia(url,dati), j = await x.json().catch(()=>({}));
@@ -13757,6 +13833,22 @@ function riquadroSuoneria(){
       return j;
     }catch(e){await avvisa("Allarme che suona","Sistema non raggiungibile"); return null}
   };
+  const VIE = [["diretta","Solo Tailscale","L'allarme va dalla Raspberry all'app Raptor Hub, senza servizi esterni. Tailscale sul telefono deve restare sempre acceso."],
+               ["app","ntfy + Tailscale (consigliata)","L'allarme arriva all'app Raptor Hub tramite il servizio ntfy, anche con Tailscale spento. Tailscale serve per disinserire da fuori."],
+               ["ntfy","App ntfy","Come prima, con l'app gratuita ntfy. Utile per chi ha un iPhone."]];
+  const PASSI = {
+    diretta: ["Sul telefono installa l'app Raptor Hub (1.3 o successiva), aprila e consenti i permessi che chiede.",
+              "In Android, nelle impostazioni della VPN, attiva «VPN sempre attiva» per Tailscale.",
+              "Torna qui e premi Prova."],
+    app: ["Sul telefono installa l'app Raptor Hub (1.3 o successiva), aprila e consenti i permessi che chiede.",
+          "Se avevi l'app ntfy, togli il canale di casa: altrimenti il telefono suona due volte.",
+          "Torna qui e premi Prova."],
+    ntfy: ["Sul telefono Android installa l'app gratuita ntfy dal Play Store.",
+           "Tocca «Apri in ntfy». In alternativa nell'app premi +, incolla il nome qui sotto e iscriviti.",
+           "In ntfy, nel menu del canale, scegli «Abilita consegna istantanea» (se c'è).",
+           "In ntfy, Impostazioni: attiva «Mantieni l'alert per le notifiche a priorità massima».",
+           "Tieni ntfy aggiornata (versione 1.26 o successiva): così, disinserendo l'allarme, il telefono smette di suonare.",
+           "Torna qui e premi Prova."]};
   const mostra = j => {
     corpo.replaceChildren();
     stato.textContent = j.attivo ? "Acceso: quando l'allarme scatta, il telefono suona." : "Spento. Il telefono può suonare come un allarme quando scatta.";
@@ -13765,36 +13857,52 @@ function riquadroSuoneria(){
       t.append(bottone("Attiva","giallo",async()=>{const n = await chiama("/api/ntfy",{attivo:true}); if(n) mostra(n)}));
       corpo.append(t); return;
     }
-    const passi = el("ol");
-    for(const v of ["Sul telefono Android installa l'app gratuita ntfy dal Play Store.",
-                    "Tocca «Apri in ntfy». In alternativa nell'app premi +, incolla il nome qui sotto e iscriviti.",
-                    "In ntfy, nel menu del canale, scegli «Abilita consegna istantanea» (se c'è).",
-                    "In ntfy, Impostazioni: attiva «Mantieni l'alert per le notifiche a priorità massima».",
-                    "Tieni ntfy aggiornata (versione 1.26 o successiva): così, disinserendo l'allarme, il telefono smette di suonare.",
-                    "Torna qui e premi Prova."]) passi.append(el("li",v));
-    const nome = el("input"); nome.readOnly = true; nome.value = j.nome; nome.id = "ntfy-nome";
-    const campi = el("div","","modulo"); campi.append(campo("Nome segreto del canale",nome));
-    const apri = el("a","Apri in ntfy","btn giallo"); apri.id = "ntfy-apri";
-    apri.href = "ntfy://ntfy.sh/"+encodeURIComponent(j.nome)+"?display="+encodeURIComponent("Allarme casa");
-    const copia = bottone("Copia il nome","",()=>{       // il pannello è in http: niente navigator.clipboard
-      nome.focus(); nome.select(); nome.setSelectionRange(0,99);
-      copia.textContent = document.execCommand("copy") ? "Copiato" : "Selezionato: copialo";
-      setTimeout(()=>copia.textContent = "Copia il nome", 2500);
+    const vie = el("div","","vie"); vie.setAttribute("role","radiogroup"); vie.setAttribute("aria-label","Come arriva l'allarme");
+    for(const [via,titolo,spiega] of VIE){
+      const b = el("button","","via"); b.type = "button"; b.dataset.via = via;
+      b.setAttribute("role","radio"); b.setAttribute("aria-checked", j.via===via);
+      b.append(el("b",titolo), el("span",spiega));
+      b.onclick = async()=>{if(j.via===via) return; const n = await chiama("/api/ntfy",{attivo:true, via}); if(n) mostra(n)};
+      vie.append(b);
+    }
+    const passi = el("ol"), conApp = j.via!=="ntfy";
+    for(const v of PASSI[j.via]) passi.append(el("li",v));
+    corpo.append(vie, passi);
+    if(conApp) corpo.append(el("div", (j.telefoni ? "Telefoni con l'app collegati di recente: "+j.telefoni+"." : "Nessun telefono con l'app si è ancora collegato.")
+      + " Dopo aver cambiato scelta, o spento e riacceso, apri una volta l'app su ogni telefono.","muto collegati"));
+    const prova = bottone("Prova","",async()=>{
+      if(!await chiama("/api/ntfy/prova")) return;
+      if(await finestrella({titolo:"Il telefono sta suonando", ok:"Ferma la suoneria",
+          testo: conApp ? "Premi per provare lo stop, lo stesso che parte quando disinserisci."
+            : "Premi per provare lo stop, lo stesso che parte quando disinserisci. Se continua a suonare, aggiorna l'app ntfy (serve la versione 1.26 o successiva) e intanto chiudi la notifica sul telefono."}))
+        await chiama("/api/ntfy/ferma",{});
     });
-    t.append(apri, copia,
-      bottone("Prova","",async()=>{
-        if(!await chiama("/api/ntfy/prova")) return;
-        if(await finestrella({titolo:"Il telefono sta suonando", ok:"Ferma la suoneria",
-            testo:"Premi per provare lo stop, lo stesso che parte quando disinserisci. Se continua a suonare, aggiorna l'app ntfy (serve la versione 1.26 o successiva) e intanto chiudi la notifica sul telefono."}))
-          await chiama("/api/ntfy/ferma",{});
-      }),
-      bottone("Spegni","",async()=>{const n = await chiama("/api/ntfy",{attivo:false}); if(n) mostra(n)}),
-      bottone("Cambia nome","",async()=>{
-        if(!await finestrella({titolo:"Cambia nome del canale", ok:"Cambia", testo:"I telefoni iscritti al nome di adesso non riceveranno più niente: andranno iscritti a quello nuovo."})) return;
-        const n = await chiama("/api/ntfy/nuovo"); if(n) mostra(n);
-      }));
-    corpo.append(passi, campi, t,
-      el("div","Non dare il nome a estranei: chi lo conosce può leggere gli avvisi. I messaggi passano dal servizio ntfy.sh e serve internet. Prova anche con il telefono in silenzioso o in «Non disturbare».","muto"));
+    const spegni = bottone("Spegni","",async()=>{const n = await chiama("/api/ntfy",{attivo:false}); if(n) mostra(n)});
+    const cambia = bottone("Cambia nome","",async()=>{
+      if(!await finestrella({titolo:"Cambia nome del canale", ok:"Cambia", testo: conApp
+          ? "Il nome di adesso non riceverà più niente. L'app Raptor Hub prende quello nuovo da sola: aprila una volta."
+          : "I telefoni iscritti al nome di adesso non riceveranno più niente: andranno iscritti a quello nuovo."})) return;
+      const n = await chiama("/api/ntfy/nuovo"); if(n) mostra(n);
+    });
+    if(!conApp){
+      const nome = el("input"); nome.readOnly = true; nome.value = j.nome; nome.id = "ntfy-nome";
+      const campi = el("div","","modulo"); campi.append(campo("Nome segreto del canale",nome));
+      const apri = el("a","Apri in ntfy","btn giallo"); apri.id = "ntfy-apri";
+      apri.href = "ntfy://ntfy.sh/"+encodeURIComponent(j.nome)+"?display="+encodeURIComponent("Allarme casa");
+      const copia = bottone("Copia il nome","",()=>{       // il pannello è in http: niente navigator.clipboard
+        nome.focus(); nome.select(); nome.setSelectionRange(0,99);
+        copia.textContent = document.execCommand("copy") ? "Copiato" : "Selezionato: copialo";
+        setTimeout(()=>copia.textContent = "Copia il nome", 2500);
+      });
+      corpo.append(campi);
+      t.append(apri, copia, prova, spegni, cambia);
+      corpo.append(t, el("div","Non dare il nome a estranei: chi lo conosce può leggere gli avvisi. I messaggi passano dal servizio ntfy.sh e serve internet. Prova anche con il telefono in silenzioso o in «Non disturbare».","muto"));
+      return;
+    }
+    t.append(prova, spegni);
+    if(j.via==="app") t.append(cambia);
+    corpo.append(t, el("div", (j.via==="app" ? "I messaggi passano dal servizio ntfy.sh e serve internet. " : "Nessun messaggio passa da servizi esterni. ")
+      + "L'allarme suona con il volume della sveglia: controlla che non sia a zero.","muto"));
   };
   fetch("/api/ntfy").then(x=>x.json()).then(mostra).catch(()=>{stato.textContent = "Sistema non raggiungibile"});
   return r;
@@ -15143,5 +15251,5 @@ if __name__ == "__main__":
         print("Elenco salvato non caricato:", e, flush=True)
     avvia_scansione()
     chiudi_schermo_vecchio()
-    uvicorn.run(app, host="0.0.0.0", port=PORTA, log_level="warning")
+    uvicorn.run(app, host="0.0.0.0", port=PORTA, log_level="warning", timeout_graceful_shutdown=3)
     salva_registro()

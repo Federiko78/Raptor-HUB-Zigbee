@@ -57,16 +57,18 @@ const MODI = {
   primo(){
     corpo.className = "pieno alto";
     const c = campoIndirizzo(), acceso = leva("Tieni lo schermo acceso","Il telefono non si spegne finché l'app è aperta.",DATI.acceso),
-      saver = leva("Screensaver come sul monitor","Orologio e stanze quando nessuno tocca.",DATI.saver);
-    const collega = () => {const v = c.leggi(); if(v) vai("salva?indirizzo="+encodeURIComponent(v)+"&acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0))};
-    main.append(marca(), lastra(...c.pezzi, acceso, saver, tasto("Collega",collega,"giallo")));
+      saver = leva("Screensaver come sul monitor","Orologio e stanze quando nessuno tocca.",DATI.saver),
+      avvisi = leva("Allarme su questo telefono","Suona quando scatta l'allarme di casa.",DATI.avvisi);
+    const collega = () => {const v = c.leggi(); if(v) vai("salva?indirizzo="+encodeURIComponent(v)+"&acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0)+"&avvisi="+(avvisi.getAttribute("aria-checked")==="true"?1:0))};
+    main.append(marca(), lastra(...c.pezzi, acceso, saver, avvisi, tasto("Collega",collega,"giallo")));
     main.querySelector("input").onkeydown = e => {if(e.key==="Enter") collega()};
   },
   impostazioni(){
     const acceso = leva("Tieni lo schermo acceso","Il telefono non si spegne finché l'app è aperta. Meglio in carica.",DATI.acceso),
-      saver = leva("Screensaver come sul monitor","Orologio e stanze quando nessuno tocca. Si sceglie sul pannello, in Aspetto e screensaver.",DATI.saver);
-    main.append(lastra(el("h1","Impostazioni dell'app"), acceso, saver,
-      tasto("Salva",()=>vai("salva?acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0)),"giallo"),
+      saver = leva("Screensaver come sul monitor","Orologio e stanze quando nessuno tocca. Si sceglie sul pannello, in Aspetto e screensaver.",DATI.saver),
+      avvisi = leva("Allarme su questo telefono", DATI.situazione || "Suona quando scatta l'allarme. Come arriva si sceglie sul pannello, in Notifiche.", DATI.avvisi);
+    main.append(lastra(el("h1","Impostazioni dell'app"), acceso, saver, avvisi,
+      tasto("Salva",()=>vai("salva?acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0)+"&avvisi="+(avvisi.getAttribute("aria-checked")==="true"?1:0)),"giallo"),
       tasto("Annulla",()=>vai("annulla"))));
   },
   errore(){
@@ -79,6 +81,10 @@ const MODI = {
     const c = campoIndirizzo(), salva = () => {const v = c.leggi(); if(v) vai("salva?indirizzo="+encodeURIComponent(v))};
     main.append(marca(), lastra(el("h1","Cambia indirizzo"), ...c.pezzi, tasto("Salva",salva,"giallo"), tasto("Annulla",()=>vai("annulla"))));
     main.querySelector("input").onkeydown = e => {if(e.key==="Enter") salva()};
+  },
+  permessi(){
+    main.append(lastra(el("h1","Allarme su questo telefono"), el("p","Per suonare anche con l'app chiusa servono le notifiche e l'esclusione dal risparmio batteria. Android ora te li chiede."),
+      tasto("Consenti",()=>vai("permessi"),"giallo"), tasto("Non ora",()=>vai("annulla"))));
   },
   vecchio(){
     main.append(lastra(el("h1","Aggiorna il pannello"), el("p","La Raspberry ha una versione vecchia di Raptor Hub e la vista non si adatta a questo schermo. Rotellina, Pannello completo, Manutenzione, Cerca aggiornamento."),

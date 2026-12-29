@@ -58,7 +58,9 @@ La vista del monitor a tutto schermo su telefono e tablet, in verticale e in ori
 1. Dal telefono scarica [RaptorHub.apk](https://github.com/Federiko78/Raptor-HUB-Zigbee/raw/main/android/RaptorHub.apk) e aprilo (Android chiede di consentire l'installazione).
 2. Scrivi l'indirizzo della Raspberry, poi la password del pannello: la chiede solo la prima volta.
 
-Serve Raptor Hub 0.2.30 o successivo. La rotellina apre il pannello completo e le impostazioni dell'app. Dallo screensaver si entra tenendo premuto un secondo e mezzo.
+Serve Raptor Hub 0.2.31 o successivo. La rotellina apre il pannello completo e le impostazioni dell'app. Dallo screensaver si entra tenendo premuto un secondo e mezzo.
+
+**Allarme sul telefono.** Nel pannello, Impostazioni → Notifiche → Allarme che suona, si sceglie come arriva: *Solo Tailscale* (dalla Raspberry all'app), *ntfy + Tailscale* (all'app tramite il servizio ntfy.sh) oppure *App ntfy*. Con le prime due l'app resta in ascolto e suona anche a schermo spento: alla prima apertura consenti le notifiche e l'esclusione dal risparmio batteria. Non è un sistema di allarme certificato.
 
 ## Aggiornamento
 
