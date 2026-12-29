@@ -150,6 +150,11 @@ final class Ascolto implements Runnable {
         ospite.scrivi("server", server);
         ospite.scrivi("canale", canale);
         ospite.scrivi("pannello", s.optString("pannello"));
+        if (s.has("come")) {                         // come avvisare: si sceglie nel pannello, in Allarme
+            ospite.scrivi("come", s.optString("come"));
+            ospite.scrivi("suono", s.optString("suono"));
+            ospite.scrivi("forte", s.optBoolean("forte", true) ? "1" : "0");
+        }
         if (cambiata && !attuale.isEmpty()) smetti(attuale);
         if (via.equals("diretta")) {
             JSONArray a = s.optJSONArray("suonano");

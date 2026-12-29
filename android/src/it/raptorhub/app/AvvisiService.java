@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.RingtoneManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Handler;
@@ -92,9 +94,11 @@ public class AvvisiService extends Service implements Ascolto.Ospite {
     /** Se Android ha chiuso l'app mentre suonava (e nessuno aveva premuto Silenzia), si ricomincia. */
     private void riprendi() {
         String sigla = leggi("suona");
-        if (sigla.isEmpty()) return;
-        if (sigla.equals(leggi("zittita")) || System.currentTimeMillis() - Avvisi.scelte(this).getLong("suonaDa", 0) > 3600000)
+        if (sigla.isEmpty()) { rimettiVolume(); return; }
+        if (sigla.equals(leggi("zittita")) || System.currentTimeMillis() - Avvisi.scelte(this).getLong("suonaDa", 0) > 3600000) {
+            rimettiVolume();
             return;                             // la sigla resta: serve a togliere la notifica al disinserimento
+        }
         suona(sigla, leggi("suonaTitolo"), leggi("suonaTesto"));
     }
 
@@ -228,21 +232,70 @@ public class AvvisiService extends Service implements Ascolto.Ospite {
         });
     }
 
-    // ---- la sirena
+    // ---- il suono, scelto nel pannello (Allarme): suono forte o suoneria delle chiamate, con o senza vibrazione
 
     private void accendi() {
+        String come = leggi("come");
+        boolean chiamata = come.equals("chiamata") || come.equals("solo_chiamata");
+        if (!come.equals("vibra")) {
+            if (!leggi("forte").equals("0")) alzaVolume();
+            Uri telefono = null;
+            if (chiamata) {
+                try { telefono = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE); }
+                catch (RuntimeException ignorata) { }
+            }
+            // senza suoneria del telefono (nessuna, o non leggibile) suona quella dell'app: mai in silenzio
+            if (telefono == null || !parte(telefono))
+                parte(Uri.parse("android.resource://" + getPackageName() + "/" + suoneria(leggi("suono"))));
+        }
+        if (come.equals("solo_chiamata")) return;
+        Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        if (v != null) v.vibrate(new long[]{0, 700, 400}, 0,
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+    }
+
+    private boolean parte(Uri cosa) {
         try {
             sirena = new MediaPlayer();
             sirena.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-            sirena.setDataSource(this, Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.allarme));
+            sirena.setDataSource(this, cosa);
             sirena.setLooping(true);
             sirena.prepare();
             sirena.start();
-        } catch (Exception e) { sirena = null; }
-        Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        if (v != null) v.vibrate(new long[]{0, 700, 400}, 0,
-                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+            return true;
+        } catch (Exception e) {
+            if (sirena != null) sirena.release();
+            sirena = null;
+            return false;
+        }
+    }
+
+    private static int suoneria(String nome) {
+        if (nome.equals("antifurto")) return R.raw.antifurto;
+        if (nome.equals("bitonale")) return R.raw.bitonale;
+        if (nome.equals("trillo")) return R.raw.trillo;
+        if (nome.equals("squillo")) return R.raw.squillo;
+        if (nome.equals("tromba")) return R.raw.tromba;
+        return R.raw.sirena;
+    }
+
+    /** Il volume della sveglia va al massimo mentre suona; quello di prima si tiene da parte e si rimette. */
+    private void alzaVolume() {
+        try {
+            AudioManager a = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (leggi("volumePrima").isEmpty()) scrivi("volumePrima", String.valueOf(a.getStreamVolume(AudioManager.STREAM_ALARM)));
+            a.setStreamVolume(AudioManager.STREAM_ALARM, a.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
+        } catch (RuntimeException ignorata) { }     // «Non disturbare» puo vietarlo: si suona al volume che c'e
+    }
+
+    private void rimettiVolume() {
+        String prima = leggi("volumePrima");
+        if (prima.isEmpty()) return;
+        try {
+            ((AudioManager) getSystemService(AUDIO_SERVICE)).setStreamVolume(AudioManager.STREAM_ALARM, Integer.parseInt(prima), 0);
+        } catch (RuntimeException ignorata) { }
+        scrivi("volumePrima", "");
     }
 
     private void silenzio() {
@@ -255,6 +308,7 @@ public class AvvisiService extends Service implements Ascolto.Ospite {
         }
         Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         if (v != null) v.cancel();
+        rimettiVolume();
         if (sveglio.isHeld()) sveglio.release();
     }
 

@@ -185,7 +185,8 @@ public class MainActivity extends Activity {
             @Override public String telefono() { return Avvisi.telefono(c); }
             @Override public String leggi(String k) { return Avvisi.scelte(c).getString(k, ""); }
             @Override public void scrivi(String k, String v) {
-                if (k.equals("via") || k.equals("server") || k.equals("canale") || k.equals("pannello") || k.equals("ultimo") || k.equals("dal"))
+                if (k.equals("via") || k.equals("server") || k.equals("canale") || k.equals("pannello") || k.equals("ultimo") || k.equals("dal")
+                        || k.equals("come") || k.equals("suono") || k.equals("forte"))
                     Avvisi.scelte(c).edit().putString(k, v).commit();
             }
             @Override public void suona(String sigla, String titolo, String testo) { }
@@ -250,7 +251,7 @@ public class MainActivity extends Activity {
         if (scelte.getBoolean("acceso", tablet())) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String base = WebSettings.getDefaultUserAgent(this);
-        web.getSettings().setUserAgentString(base + " RaptorApp/1.3" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
+        web.getSettings().setUserAgentString(base + " RaptorApp/1.4" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
     }
 
     private void apri() {
@@ -341,7 +342,7 @@ public class MainActivity extends Activity {
             if (c.getQueryParameter("acceso") != null) e.putBoolean("acceso", "1".equals(c.getQueryParameter("acceso")));
             if (c.getQueryParameter("saver") != null) e.putBoolean("saver", "1".equals(c.getQueryParameter("saver")));
             if (c.getQueryParameter("avvisi") != null) e.putBoolean("avvisi", "1".equals(c.getQueryParameter("avvisi")));
-            if (nuovo != null && !pulito(nuovo).equals(indirizzo())) e.remove("via").remove("canale").remove("biscotto").remove("ultimo").remove("dal");
+            if (nuovo != null && !pulito(nuovo).equals(indirizzo())) e.remove("via").remove("canale").remove("biscotto").remove("ultimo").remove("dal").remove("come").remove("suono").remove("forte");
             e.apply();
             chiestiPermessi = false;
             Avvisi.avvia(this);

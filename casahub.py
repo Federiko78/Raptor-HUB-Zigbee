@@ -4,6 +4,7 @@
 Va messo nella stessa cartella di devices.json (creato da "python -m tinytuya wizard").
 Avvio:  python casa.py   ->   http://IP_DELLA_RASPBERRY:60000
 """
+import array
 import ast
 import asyncio
 import base64
@@ -13,6 +14,7 @@ import contextlib
 import csv
 import datetime
 import hashlib
+import functools
 import hmac
 import html
 import io
@@ -20,6 +22,7 @@ import ipaddress
 import math
 import json
 import zipfile
+import wave
 import os
 import queue
 import re
@@ -742,10 +745,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.32"
+VERSIONE = "0.2.33"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.33", [
+        ("nuovo", "Allarme: scegli come avvisa il telefono (vibrazione e suono forte, vibrazione e suoneria delle chiamate, solo vibrazione o solo suoneria) con sei suoni da ascoltare. Serve l'app 1.4."),
+        ("migliorato", "Impostazioni allarme a tendina: sensori, luci e prese divisi per categoria, con «Tutti» e «Nessuno»."),
+        ("nuovo", "In basso nello screensaver dell'app si legge la versione dell'app."),
+    ]),
     ("0.2.32", [("nuovo", "Aspetto e screensaver, Stile termostato: otto grafiche nuove per le schede (Iride, Sfera liquida, Colonna di calore, Cifra gigante, La giornata, Righello, Quadrante, Minimal), oltre a quella di sempre"),
                 ("nuovo", "Gli stili valgono per app, telefono, tablet e computer: comandi e orari sono gli stessi. Il monitor resta com'è"),
                 ("nuovo", "La temperatura di ogni sensore viene ricordata per la giornata: la disegna lo stile La giornata")]),
@@ -1345,6 +1353,68 @@ telefoni_in_ascolto = {}                     # sigla del telefono -> ultima volt
 
 def via_avvisi(conf):
     return conf.get("via") if conf.get("via") in VIE_AVVISI else "ntfy"
+
+
+# come avvisa l'app Raptor Hub quando l'allarme scatta, e i suoni fra cui scegliere (gli stessi che ha l'app)
+COME_AVVISA = ("suono", "chiamata", "vibra", "solo_chiamata")
+SUONI = (("sirena", "Sirena"), ("antifurto", "Antifurto"), ("bitonale", "Due toni"),
+         ("trillo", "Sveglia"), ("squillo", "Telefono classico"), ("tromba", "Tromba"))
+AVVISO_BASE = {"come": "suono", "suono": "sirena", "forte": True}
+
+
+def scelta_avviso():
+    salvata = leggi_json(FILE_ALLARME, {}).get("avviso") or {}
+    return {"come": salvata.get("come") if salvata.get("come") in COME_AVVISA else AVVISO_BASE["come"],
+            "suono": salvata.get("suono") if salvata.get("suono") in dict(SUONI) else AVVISO_BASE["suono"],
+            "forte": bool(salvata.get("forte", AVVISO_BASE["forte"]))}
+
+
+def onda_suono(nome):
+    """Il file audio (WAV) di un suono dell'allarme: si calcola qui, senza file da portarsi dietro."""
+    passo = 22050
+    # ogni pezzo: (secondi, frequenza all'inizio, frequenza alla fine, forma); frequenza 0 = silenzio
+    pezzi = {
+        "sirena": [(.4, 990, 990, "quadra"), (.4, 740, 740, "quadra")] * 2,
+        "antifurto": [(.25, 700, 1650, "quadra"), (.25, 1650, 700, "quadra")] * 4,
+        "bitonale": [(.5, 960, 960, "piena"), (.5, 770, 770, "piena")] * 2,
+        "trillo": [(.09, 2050, 2050, "quadra"), (.06, 0, 0, "")] * 4 + [(.45, 0, 0, "")],
+        "squillo": [(.45, 425, 425, "campana"), (.2, 0, 0, ""), (.45, 425, 425, "campana"), (1.6, 0, 0, "")],
+        "tromba": [(.22, 440, 440, "ottone"), (.04, 0, 0, ""), (.22, 554, 554, "ottone"), (.04, 0, 0, ""),
+                   (.62, 659, 659, "ottone"), (.4, 0, 0, "")],
+    }[nome]
+    campioni, fase = array.array("h"), 0.0
+    for durata, da, a, forma in pezzi:
+        quanti, bordo = int(durata * passo), int(.006 * passo)
+        for n in range(quanti):
+            if not da:
+                campioni.append(0)
+                continue
+            fase += 2 * math.pi * (da + (a - da) * n / quanti) / passo
+            if forma == "quadra":
+                v = (math.sin(fase) + math.sin(3 * fase) / 3 + math.sin(5 * fase) / 5) / .94
+            elif forma == "piena":
+                v = (math.sin(fase) + .5 * math.sin(2 * fase) + .25 * math.sin(3 * fase)) / 1.3
+            elif forma == "campana":      # due note vicine battute venti volte al secondo, come i vecchi telefoni
+                battito = .55 + .45 * math.copysign(1, math.sin(2 * math.pi * 20 * n / passo))
+                v = (math.sin(fase) + math.sin(2 * fase) * .6 + math.sin(fase * 2.12) * .6) / 1.8 * battito
+            else:
+                v = sum(math.sin(k * fase) / k for k in range(1, 7)) / 1.9
+            dolce = min(1.0, n / bordo, (quanti - n) / bordo)      # senza schiocchi fra un pezzo e l'altro
+            campioni.append(int(max(-1.0, min(1.0, v)) * dolce * 30000))
+    if sys.byteorder == "big":
+        campioni.byteswap()
+    uscita = io.BytesIO()
+    with wave.open(uscita, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(passo)
+        w.writeframes(campioni.tobytes())
+    return uscita.getvalue()
+
+
+@functools.lru_cache(maxsize=None)
+def suono_pronto(nome):
+    return onda_suono(nome)
 
 
 def novita_avvisi():
@@ -5970,7 +6040,8 @@ def stato_avvisi():
     suonano = [{k: x[k] for k in ("sigla", "titolo", "testo")} for x in conf.get("suonano", [])
                if not (x.get("prova") and ora - x.get("ora", 0) > 120)] if via == "diretta" else []
     return {"versione": avvisi_versione[0], "via": via, "server": NTFY if via == "app" else "",
-            "canale": conf.get("nome", "") if via == "app" else "", "suonano": suonano, "pannello": nome_pannello()}
+            "canale": conf.get("nome", "") if via == "app" else "", "suonano": suonano, "pannello": nome_pannello(),
+            **scelta_avviso()}
 
 
 @app.get("/api/app/avvisi")
@@ -6283,13 +6354,15 @@ def sensori_allarme():
 
 def uscite_allarme():
     """I rele che possono fare da sirena o da luce: mai quelli del riscaldamento."""
+    generi = leggi_json(FILE_GENERI, {})
     vietati = {f"{r['id']}:{r['dp']}" for r in termostato["caldaia"] + [r for z in termostato["zone"] for r in z["rele"]]}
     voci = []
     for ident, d in list(dispositivi.items()):
         prese = [dp for dp, i in (d.get("mapping") or {}).items() if str((i or {}).get("code", "")).startswith("switch")]
         for dp in prese:
             if f"{ident}:{dp}" not in vietati:
-                voci.append({"chiave": f"{ident}:{dp}", "nome": d.get("name", ident) + (f" (presa {dp})" if len(prese) > 1 else "")})
+                voci.append({"chiave": f"{ident}:{dp}", "nome": d.get("name", ident) + (f" (presa {dp})" if len(prese) > 1 else ""),
+                             "genere": generi.get(ident) or ("luce" if e_luce(d) else "")})
     return sorted(voci, key=lambda x: x["nome"].lower())
 
 
@@ -6561,7 +6634,14 @@ class Parziale(BaseModel):
     sensori: list[str] = []
 
 
+class Avviso(BaseModel):
+    come: str = "suono"
+    suono: str = "sirena"
+    forte: bool = True
+
+
 class ConfAllarme(BaseModel):
+    avviso: Avviso | None = None
     pin: str = ""
     totale: list[str] = []
     parziali: list[Parziale] = []
@@ -6599,7 +6679,8 @@ def api_allarme():
     return {"scattati": scattati, "esclusi": a["esclusi"], "esclusi_ora": s["esclusi_ora"], "modo": s["modo"], "fase": s["fase"], "causa": s["causa"], "mancano": max(0, round(s["fino"] - time.time())),
             "conf": {k: a[k] for k in ("modi", "parziali", "uscita", "entrata", "sirena", "minuti", "luci", "orari")},
             "ha_pin": bool(a["pin"]), "senza_pin": conf_schermo()["senza_pin"], "sensori": sorted(sensori_allarme(), key=lambda x: a["ordine"].index(x["id"]) if x["id"] in a["ordine"] else len(a["ordine"])), "uscite": uscite_allarme(),
-            "telegram": bool(leggi_json(FILE_TELEGRAM, {}).get("chat"))}
+            "telegram": bool(leggi_json(FILE_TELEGRAM, {}).get("chat")), "avviso": scelta_avviso(), "suoni": SUONI,
+            "suoneria": {"attivo": bool(leggi_json(FILE_NTFY, {}).get("attivo")), "via": via_avvisi(leggi_json(FILE_NTFY, {}))}}
 
 
 @app.post("/api/allarme/inserisci")
@@ -6679,6 +6760,8 @@ def api_configura_allarme(c: ConfAllarme, x_casa: str = Header(default="")):
             raise HTTPException(400, "tempi non validi")
         if (c.sirena and c.sirena not in uscite) or any(x not in uscite for x in c.luci) or c.sirena in c.luci:
             raise HTTPException(400, "Controlla sirena e luci: la sirena non può essere anche una luce")
+        if c.avviso and (c.avviso.come not in COME_AVVISA or c.avviso.suono not in dict(SUONI)):
+            raise HTTPException(400, "suono non valido")
         ids = [m.id for m in c.parziali]
         nomi = [m.nome.strip() for m in c.parziali]
         if len(ids) > 6:
@@ -6698,11 +6781,21 @@ def api_configura_allarme(c: ConfAllarme, x_casa: str = Header(default="")):
         a.update(modi=modi, parziali=[{"id": m.id, "nome": m.nome.strip(), "icona": m.icona, "colore": m.colore} for m in c.parziali],
                  uscita=c.uscita, entrata=c.entrata, sirena=c.sirena, minuti=c.minuti, luci=c.luci,
                  orari=[{"giorni": sorted(set(o.giorni)), "ora": o.ora, "modo": o.modo} for o in c.orari[:20]])
+        if c.avviso:
+            a["avviso"] = {"come": c.avviso.come, "suono": c.avviso.suono, "forte": c.avviso.forte}
         # quello che e stato tolto dall'allarme non va piu spento
         a["stato"]["da_spegnere"] = [x for x in a["stato"]["da_spegnere"] if x == c.sirena or x in c.luci]
         salva_allarme(a)
     annota("allarme", "Configurazione dell'allarme modificata", "grigio")
+    novita_avvisi()          # l'app in ascolto prende subito il suono nuovo
     return {"ok": True}
+
+
+@app.get("/api/suono/{nome}.wav")
+def api_suono(nome: str):
+    if nome not in dict(SUONI):
+        raise HTTPException(404, "suono sconosciuto")
+    return Response(suono_pronto(nome), media_type="audio/wav")
 
 
 @app.post("/api/allarme/pin")
@@ -8229,6 +8322,7 @@ SCHERMO_EXTRA = r"""<style>
  #riposo .tenuto .pieno{stroke:#ffc857;stroke-linecap:round;stroke-dasharray:277;stroke-dashoffset:277;animation:tieni 1.5s linear forwards}
  @keyframes tieni{to{stroke-dashoffset:0}}
  #riposo .come[hidden],#riposo .tenuto[hidden]{display:none}
+#riposo .rilascio{position:absolute;left:0;right:0;bottom:max(3px,calc(var(--u,1px)*6));z-index:2;margin:0;text-align:center;font-size:max(13px,calc(var(--u,1px)*18));font-weight:600;color:#8e99b0;text-shadow:0 1px 3px #000;pointer-events:none}
  /* zone fisse: niente si sposta o cambia misura quando cambiano l'ora o una temperatura */
  #riposo>div.quadrante{position:absolute;inset:0;pointer-events:none}
  #riposo .zona-ora{position:absolute;left:0;right:0;top:0;bottom:0;justify-content:center;white-space:nowrap}
@@ -8743,6 +8837,8 @@ SCHERMO_EXTRA = r"""<style>
   let suggerisci = () => {};
   riposo.onclick = () => nellApp ? suggerisci() : risveglia();
   if(nellApp){
+    const rilascio = navigator.userAgent.match(/RaptorApp\/([0-9.]+)/);
+    if(rilascio) riposo.append(el("p","App Raptor Hub "+rilascio[1],"rilascio"));
     const come = el("p","Tieni premuto per entrare","come"), cerchio = el("div","","tenuto");
     cerchio.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><circle class="pieno" cx="50" cy="50" r="44"/></svg>';
     come.hidden = cerchio.hidden = true; riposo.append(come, cerchio);
@@ -10670,7 +10766,20 @@ html[data-colonne="3"] #zone{grid-template-columns:repeat(auto-fit,minmax(max(mi
  .voce-reg{display:grid;grid-template-columns:auto 24px minmax(0,1fr);gap:10px;align-items:baseline;padding:9px 0;border-bottom:1px solid #8883;line-height:1.4;overflow-wrap:anywhere}
  .voce-reg time{color:var(--muto2);font-size:calc(12px + var(--piu,0px));font-variant-numeric:tabular-nums} .voce-reg.avvisi div{color:var(--rosso);font-weight:700}
  .guasto{background:#c0283f;color:#fff;border-radius:12px;padding:10px 14px;font-weight:700;line-height:1.4;text-align:center}
- .associa-lista{display:grid;gap:8px;margin:12px 0} .scelta-d{display:flex;align-items:center;gap:12px;min-height:52px;padding:6px 14px;border:1px solid var(--bordo-card);border-radius:12px;cursor:pointer}
+ details.al-tendina>summary{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;list-style:none;font-weight:800}
+details.al-tendina>summary::-webkit-details-marker{display:none}
+details.al-tendina>summary::after{content:"▾";font-size:18px;color:var(--muto2);flex:none}
+details.al-tendina[open]>summary::after{content:"▴"}
+details.al-tendina>summary .al-titolo{flex:1;min-width:0}
+details.al-tendina>summary small{color:var(--muto2);font-weight:700;text-align:right}
+details.al-tendina.riquadro>summary .al-titolo{text-transform:uppercase;letter-spacing:.04em;font-size:calc(14px + var(--piu,0px))}
+details.al-tendina.riquadro{padding-top:8px;padding-bottom:8px}
+details.al-tendina.riquadro[open]{padding-bottom:16px}
+details.al-tendina.al-gruppo,details.al-tendina.al-modo{display:block;border:1px solid var(--bordo-card);border-radius:12px;padding:2px 12px;margin:8px 0}
+details.al-tendina.al-gruppo[open],details.al-tendina.al-modo[open]{padding-bottom:12px}
+.al-tutti{margin-top:6px} .al-suono{display:flex;gap:8px;align-items:stretch} .al-suono .scelta-d{flex:1} .al-suono .btn{flex:none}
+.al-suoni[hidden]{display:none}
+.associa-lista{display:grid;gap:8px;margin:12px 0} .scelta-d{display:flex;align-items:center;gap:12px;min-height:52px;padding:6px 14px;border:1px solid var(--bordo-card);border-radius:12px;cursor:pointer}
  .scelta-d[hidden]{display:none} #avviso .associa-lista input{width:26px;min-width:0;padding:0;margin:0;height:26px;flex:none;margin:0;accent-color:#f0b90d} .scelta-d:has(input:checked){border-color:#f0b90d;background:color-mix(in srgb,#f0b90d 14%,transparent)}
  .scelta-d span{flex:1;font-weight:700} .scelta-d:has(input:disabled){opacity:.55;cursor:default} .spunte label:has(input:disabled){opacity:.55} .associa-lista .modulo{margin:0}
  .riassunto{font-weight:700;line-height:1.5;margin:4px 0}
@@ -13232,6 +13341,7 @@ function paginaAllarme(){
   const riquadri = el("div"); riquadri.id = "al-riquadri";
   radice.append(sopra, scattati, riquadri, apri, bloccate, conf); $("#vista").append(radice);
   let st = null, fatta = "";
+  const aperte = new Set();          // le tendine lasciate aperte restano aperte quando la pagina si ridisegna
   const chiama = async (url, corpo) => {
     const x = await invia(url, corpo).catch(()=>null);
     if(!x){avvisa("Allarme","Sistema non raggiungibile"); return null}
@@ -13359,61 +13469,137 @@ function paginaAllarme(){
   };
   const modulo = () => {
     const c = st.conf, riquadro = titolo => {const r = el("div","","riquadro"); r.append(el("h3",titolo)); conf.append(r); return r};
+    // una tendina: si vede il titolo con il riassunto, il resto si apre con un tocco
+    const tendina = (dove, chiave, titolo, classe) => {
+      const d = el("details","","al-tendina"+(classe?" "+classe:"")), t = el("summary"), nome = el("span",titolo,"al-titolo"), quanto = el("small");
+      t.append(nome, quanto); d.append(t); d.open = aperte.has(chiave); d.dataset.chiave = chiave;
+      d.addEventListener("toggle", ()=>{d.open ? aperte.add(chiave) : aperte.delete(chiave)});
+      d.titolo = x => {nome.textContent = x}; d.riassunto = x => {quanto.textContent = x}; dove.append(d); return d;
+    };
+    // le voci di una categoria, con «Tutti» e «Nessuno»
+    const gruppo = (dove, chiave, titolo, voci, scelte_, cambia, femminile) => {
+      const d = tendina(dove, chiave, titolo, "al-gruppo"), lista = el("div","","associa-lista allarmi"), caselle = [];
+      const conta = () => d.riassunto(caselle.filter(x=>x[1].checked).length+" di "+voci.length);
+      for(const v of voci){
+        const [l,i] = spunta(v.testo, v.sotto, scelte_.includes(v.id));
+        i.onchange = () => {cambia(v.id, i.checked); conta()};
+        caselle.push([v.id,i]); lista.append(l);
+      }
+      const tutte = si => () => {for(const [id,i] of caselle) if(i.checked!==si){i.checked = si; cambia(id,si)} conta()};
+      const tasti = el("div","","azioni al-tutti");
+      tasti.append(bottone(femminile?"Tutte":"Tutti","",tutte(true)), bottone(femminile?"Nessuna":"Nessuno","",tutte(false)));
+      if(voci.length>1) d.append(tasti);
+      d.append(lista); conta(); return caselle;
+    };
     conf.replaceChildren();
     const spunta = (testo, sotto, si) => {const l = el("label","","scelta-d"), i = el("input"), t = el("span",testo); i.type = "checkbox"; i.checked = si; if(sotto) t.append(el("small",sotto)); l.append(i,t); return [l,i]};
     // modalita: quali sensori sorveglia ciascuna
     const modi = [{id:"totale", nome:"Totale", sensori:[...(c.modi.totale||[])]},
       ...c.parziali.map(x=>({...x, sensori:[...(c.modi[x.id]||[])]}))];
-    const rs = riquadro("Modalità e sensori"), schede = el("div");
+    const rs = tendina(conf,"modi","Modalità e sensori","riquadro"), schede = el("div");
     let disegnaOrari = () => {};
-    const disegnaModi = () => schede.replaceChildren(...modi.map(m=>{
-      const fisso = m.id==="totale", b = el("div","","al-modo c-"+(fisso?"rosso":m.colore));
-      if(fisso) b.append(el("b","Totale"), el("div","Fuori casa: di solito tutti i sensori.","muto"));
-      else{
-        const nome = el("input"), icona = scelte(NOMI_ICONE), colore = scelte(NOMI_COLORI), g = el("div","","modulo");
-        nome.value = m.nome; nome.maxLength = 24; nome.placeholder = "Es. Cane in casa";
-        nome.oninput = () => {m.nome = nome.value}; nome.onchange = () => disegnaOrari();
-        icona.value = m.icona; icona.onchange = () => {m.icona = icona.value};
-        colore.value = m.colore; colore.onchange = () => {m.colore = colore.value; b.className = "al-modo c-"+m.colore};
-        g.append(campo("Nome della modalità",nome), campo("Disegno",icona), campo("Colore",colore));
-        b.append(g);
+    const contaModi = () => rs.riassunto(modi.length+(modi.length===1?" modalità":" modalità")+" · "+st.sensori.length+(st.sensori.length===1?" sensore":" sensori"));
+    const disegnaModi = () => {
+      schede.replaceChildren();
+      for(const m of modi){
+        const fisso = m.id==="totale", b = tendina(schede,"modo-"+m.id,"","al-modo c-"+(fisso?"rosso":m.colore));
+        const riassumi = () => {
+          b.titolo(fisso ? "Totale" : m.nome || "(senza nome)");
+          const n = m.sensori.filter(id=>st.sensori.some(s=>s.id===id)).length;
+          b.riassunto(n+(n===1?" sensore":" sensori"));
+        };
+        if(fisso) b.append(el("div","Fuori casa: di solito tutti i sensori.","muto"));
+        else{
+          const nome = el("input"), icona = scelte(NOMI_ICONE), colore = scelte(NOMI_COLORI), g = el("div","","modulo");
+          nome.value = m.nome; nome.maxLength = 24; nome.placeholder = "Es. Cane in casa";
+          nome.oninput = () => {m.nome = nome.value; riassumi()}; nome.onchange = () => disegnaOrari();
+          icona.value = m.icona; icona.onchange = () => {m.icona = icona.value};
+          colore.value = m.colore; colore.onchange = () => {b.classList.remove("c-"+m.colore); m.colore = colore.value; b.classList.add("c-"+m.colore)};
+          g.append(campo("Nome della modalità",nome), campo("Disegno",icona), campo("Colore",colore));
+          b.append(g);
+        }
+        const cambia = (id,si) => {m.sensori = si ? [...m.sensori.filter(x=>x!==id), id] : m.sensori.filter(x=>x!==id); riassumi()};
+        for(const [tipo,titolo,sotto] of [["porta","Porte e finestre","Porta o finestra"],["movimento","Movimento","Movimento"],["vibrazione","Vibrazione","Vibrazione"]]){
+          const suoi = st.sensori.filter(s=>s.tipo===tipo);
+          if(!suoi.length) continue;
+          gruppo(b, "modo-"+m.id+"-"+tipo, titolo, suoi.map(s=>({id:s.id, testo:s.nome+(s.aperto?" · aperta":""), sotto:sotto})), m.sensori, cambia);
+        }
+        if(!fisso) b.append(bottone("Elimina modalità","rosso",async()=>{
+          if(!await finestrella({titolo:"Elimina modalità", pericolo:true, ok:"Elimina", testo:"Eliminare «"+m.nome+"»? Vale dopo aver premuto Salva allarme."})) return;
+          modi.splice(modi.indexOf(m),1); disegnaModi(); disegnaOrari();
+        }));
+        riassumi();
       }
-      const lista = el("div","","associa-lista allarmi");
-      for(const s of st.sensori){
-        const [l,i] = spunta(s.nome+(s.aperto?" · aperta":""), s.tipo==="porta"?"Porta o finestra":s.tipo==="vibrazione"?"Vibrazione":"Movimento", m.sensori.includes(s.id));
-        i.onchange = () => {m.sensori = i.checked ? [...m.sensori, s.id] : m.sensori.filter(x=>x!==s.id)};
-        lista.append(l);
-      }
-      b.append(lista);
-      if(!fisso) b.append(bottone("Elimina modalità","rosso",async()=>{
-        if(!await finestrella({titolo:"Elimina modalità", pericolo:true, ok:"Elimina", testo:"Eliminare «"+m.nome+"»? Vale dopo aver premuto Salva allarme."})) return;
-        modi.splice(modi.indexOf(m),1); disegnaModi(); disegnaOrari();
-      }));
-      return b;
-    }));
+      contaModi();
+    };
     if(!st.sensori.length) rs.append(el("div","Non ci sono ancora sensori di porta, movimento o vibrazione.","muto"));
     disegnaModi();
     rs.append(schede, bottone("+ Nuova modalità parziale","",()=>{
       if(modi.length>6){avvisa("Allarme","Al massimo 6 modalità parziali"); return}
-      modi.push({id:"m"+Date.now().toString(36), nome:"", icona:"casa", colore:"blu", sensori:[]}); disegnaModi(); disegnaOrari();
+      const id = "m"+Date.now().toString(36); aperte.add("modo-"+id);
+      modi.push({id:id, nome:"", icona:"casa", colore:"blu", sensori:[]}); disegnaModi(); disegnaOrari();
     }));
     const movimenti = st.sensori.filter(s=>s.tipo==="movimento");
     if(movimenti.length){
-      const rm = riquadro("Conferma del movimento");
-      for(const s of movimenti){const b = el("div","","all-sensore"); b.append(el("b",s.nome), confermaSensore(s.id)); rm.append(b)}
+      const rm = tendina(conf,"conferma","Conferma del movimento","riquadro");
+      rm.riassunto(movimenti.length+(movimenti.length===1?" sensore":" sensori"));
+      for(const s of movimenti){
+        const b = tendina(rm,"conferma-"+s.id,s.nome,"al-gruppo");
+        // le scelte del sensore si leggono solo quando si apre: con cento sensori non si chiede tutto insieme
+        const riempi = () => {if(b.open && !b.dataset.pieno){b.dataset.pieno = "1"; b.append(confermaSensore(s.id))}};
+        b.addEventListener("toggle", riempi); riempi();
+      }
     }
     // tempi e sirena
-    const rt = riquadro("Tempi e sirena"), g = el("div","","modulo");
+    const rt = tendina(conf,"tempi","Tempi e sirena","riquadro"), g = el("div","","modulo");
     const tempi = [0,10,15,30,45,60,90,120].map(n=>[n, n?n+" secondi":"Subito"]);
     const uscita = scelte(tempi), entrata = scelte(tempi), minuti = scelte([1,2,3,5,10,15].map(n=>[n, n+(n===1?" minuto":" minuti")]));
     const sirena = scelte([["","Nessuna sirena"], ...st.uscite.map(u=>[u.chiave,u.nome])]);
     uscita.value = c.uscita; entrata.value = c.entrata; minuti.value = c.minuti; sirena.value = c.sirena;
+    const contaTempi = () => rt.riassunto((sirena.value ? "sirena "+minuti.value+" min" : "nessuna sirena")+" · rientro "+entrata.value+" s");
+    sirena.onchange = minuti.onchange = entrata.onchange = contaTempi; contaTempi();
     g.append(campo("Tempo per uscire",uscita), campo("Tempo per rientrare",entrata), campo("Relè della sirena",sirena), campo("La sirena suona per",minuti));
     rt.append(g, el("div","Il riscaldamento non compare tra i relè. Avviso Telegram: "+(st.telegram?"attivo.":"configura prima Telegram in Impostazioni, Notifiche."),"muto"));
-    // luci
-    const rl = riquadro("Luci da accendere quando scatta"), ll = el("div","","associa-lista allarmi"), luci = [];
-    for(const u of st.uscite){const [l,i] = spunta(u.nome,"",c.luci.includes(u.chiave)); luci.push([u.chiave,i]); ll.append(l)}
-    rl.append(ll);
+    // luci, divise per categoria
+    const rl = tendina(conf,"luci","Luci da accendere quando scatta","riquadro"), luci = new Set(c.luci.filter(x=>st.uscite.some(u=>u.chiave===x)));
+    const contaLuci = () => rl.riassunto(luci.size ? luci.size+(luci.size===1?" scelta":" scelte") : "nessuna");
+    for(const [genere,titolo] of [["luce","Luci"],["presa","Prese"],["fancoil","Fancoil"],["valvola","Valvole"],["","Altri relè"]]){
+      const suoi = st.uscite.filter(u=>(u.genere||"")===genere);
+      if(suoi.length) gruppo(rl, "luci-"+(genere||"altri"), titolo, suoi.map(u=>({id:u.chiave, testo:u.nome, sotto:""})), [...luci],
+        (id,si)=>{si ? luci.add(id) : luci.delete(id); contaLuci()}, genere!=="fancoil" && genere!=="");
+    }
+    if(!st.uscite.length) rl.append(el("div","Non ci sono relè da accendere.","muto"));
+    contaLuci();
+    // il suono della notifica sul telefono
+    const rn = tendina(conf,"suono","Suono della notifica","riquadro"), avviso = {...st.avviso}, corpo = el("div");
+    const come = scelte([["suono","Vibrazione e suono forte"],["chiamata","Vibrazione e suoneria delle chiamate"],["vibra","Solo vibrazione"],["solo_chiamata","Solo suoneria delle chiamate"]]);
+    come.value = avviso.come;
+    const lista = el("div","","associa-lista al-suoni"), forte = spunta("Alza il volume al massimo mentre suona","Poi torna com'era.",avviso.forte);
+    forte[1].onchange = () => {avviso.forte = forte[1].checked};
+    let lettore = null;
+    const ascolta = id => {if(lettore) lettore.pause(); lettore = new Audio("/api/suono/"+id+".wav"); lettore.play().catch(()=>avvisa("Suono","Questo browser non riesce a riprodurlo"))};
+    for(const [id,nome] of st.suoni){
+      const riga = el("div","","al-suono"), [l,i] = spunta(nome,"",avviso.suono===id);
+      i.type = "radio"; i.name = "al-suono";
+      i.onchange = () => {avviso.suono = id; ascolta(id); contaSuono()};
+      riga.append(l, bottone("▶ Ascolta","",()=>ascolta(id))); lista.append(riga);
+    }
+    const contaSuono = () => {
+      const suo = (st.suoni.find(x=>x[0]===avviso.suono)||["",""])[1];
+      rn.riassunto(avviso.come==="suono" ? suo+" e vibrazione" : come.selectedOptions[0].textContent);
+      lista.hidden = avviso.come!=="suono"; forte[0].hidden = avviso.come==="vibra";
+    };
+    come.onchange = () => {avviso.come = come.value; contaSuono()};
+    const g2 = el("div","","modulo"), g3 = el("div","","associa-lista allarmi"); g2.append(campo("Come ti avvisa il telefono",come)); g3.append(forte[0]);
+    corpo.append(g2, lista, g3);
+    rn.append(corpo, el("div", st.suoneria.via==="ntfy" ? "Vale per l'app Raptor Hub. Adesso le notifiche arrivano con l'app ntfy: lì il suono si sceglie dentro ntfy."
+      : "Vale per l'app Raptor Hub dalla versione 1.4, su tutti i telefoni. Premi Salva allarme perché diventi quello in uso.","muto"));
+    if(st.suoneria.attivo) rn.append(bottone("Prova sul telefono","",async()=>{
+      if(!await chiama("/api/ntfy/prova")) return;
+      await finestrella({titolo:"Il telefono sta suonando", ok:"Ferma la suoneria", testo:"Suona con la scelta salvata."});
+      await chiama("/api/ntfy/ferma",{});
+    }));
+    contaSuono();
     // orari
     const ro = riquadro("Orari automatici"), elenco = el("div"), orari = c.orari.map(o=>({...o, giorni:[...o.giorni]}));
     disegnaOrari = () => elenco.replaceChildren(...orari.filter(o=>o.modo==="spento" || modi.some(m=>m.id===o.modo)).map(o=>{
@@ -13441,9 +13627,8 @@ function paginaAllarme(){
     fine.append(bottone("Salva allarme","giallo grande-tasto",async()=>{
       let pin = "";
       if(st.ha_pin){pin = await chiediPin("Salva"); if(pin===null) return}
-      const spuntati = v => v.filter(([,i])=>i.checked).map(([id])=>id);
       if(await chiama("/api/allarme/configura",{pin:pin, totale:modi[0].sensori, parziali:modi.slice(1), uscita:Number(uscita.value),
-          entrata:Number(entrata.value), sirena:sirena.value, minuti:Number(minuti.value), luci:spuntati(luci),
+          entrata:Number(entrata.value), sirena:sirena.value, minuti:Number(minuti.value), luci:[...luci], avviso:avviso,
           orari:orari.filter(o=>o.modo==="spento" || modi.some(m=>m.id===o.modo))})){ esito.textContent = "✓ Salvato"; leggi() }
     }), esito);
     comandi.append(bottone(st.ha_pin?"Cambia PIN":"Imposta PIN","",async()=>{
