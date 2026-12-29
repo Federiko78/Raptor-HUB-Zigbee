@@ -742,10 +742,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.31"
+VERSIONE = "0.2.32"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.32", [("nuovo", "Aspetto e screensaver, Stile termostato: otto grafiche nuove per le schede (Iride, Sfera liquida, Colonna di calore, Cifra gigante, La giornata, Righello, Quadrante, Minimal), oltre a quella di sempre"),
+                ("nuovo", "Gli stili valgono per app, telefono, tablet e computer: comandi e orari sono gli stessi. Il monitor resta com'è"),
+                ("nuovo", "La temperatura di ogni sensore viene ricordata per la giornata: la disegna lo stile La giornata")]),
     ("0.2.31", [("nuovo", "Notifiche, Allarme che suona: scegli come arriva. Solo Tailscale (dalla Raspberry all'app Raptor Hub), ntfy + Tailscale, oppure l'app ntfy come prima"),
                 ("nuovo", "App Android 1.3: suona lei l'allarme, anche a schermo spento, con Silenzia e Apri per disinserire; non serve più l'app ntfy"),
                 ("nuovo", "App Android 1.3: avvisa se per qualche minuto non riesce a ricevere gli allarmi")]),
@@ -904,7 +907,11 @@ SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in TIPI_APERTURA},
                   "testo": ("medio", "normale", "grande"),
                   "ore": ("24", "12"),     # il primo e quello iniziale
                   "grafico": ("sopra", "colonne", "righe"),
-                  "colonne": ("4", "3")}   # stanze del termostato per riga su computer (sul telefono sempre una)
+                  "colonne": ("4", "3"),   # stanze del termostato per riga su computer (sul telefono sempre una)
+                  # disegno delle schede del termostato: app, telefono e computer (il monitor resta con quello di sempre)
+                  "termo": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal")}
+FILE_STORICO_TEMP = CARTELLA / "temperature.json"   # le temperature di oggi, un punto ogni dieci minuti
+PASSO_STORICO = 10         # minuti
 FILE_TERMOSTATO = CARTELLA / "termostato.json"   # stanze, fasce orarie e rele del riscaldamento
 MARGINE = 0.3              # gradi sotto l'obiettivo prima di riaccendere
 SENSORE_MUTO = 3 * 3600    # secondi senza notizie dopo i quali il sensore non e piu affidabile
@@ -4329,11 +4336,62 @@ def regola_termostato():
             salva_termostato()
 
 
+storico_temp = leggi_json(FILE_STORICO_TEMP, {})
+
+
+def annota_temperature(ora):
+    """Ricorda la temperatura di oggi di ogni sensore: la disegna lo stile La giornata."""
+    t = time.localtime(ora)
+    giorno, minuto = time.strftime("%Y-%m-%d", t), t.tm_hour * 60 + t.tm_min
+    if storico_temp.get("giorno") != giorno:
+        storico_temp.clear()
+        storico_temp.update(giorno=giorno, punti={})
+    sensori = {z["sensore"] for z in termostato["zone"]}
+    sensori |= {k for k, d in list(dispositivi.items()) if not dp_testina(d)
+                and any((i or {}).get("code") in CODICI_TEMPERATURA for i in (d.get("mapping") or {}).values())}
+    nuovi = False
+    for ident in sensori:
+        temp, _, buono = letture(ident)
+        punti = storico_temp["punti"].get(ident, [])
+        if buono and (not punti or abs(minuto - punti[-1][0]) >= PASSO_STORICO):
+            storico_temp["punti"][ident] = punti + [[minuto, temp]]
+            nuovi = True
+    if nuovi:
+        FILE_STORICO_TEMP.write_text(json.dumps(storico_temp), encoding="utf-8")
+
+
+def temperature_di_oggi(ident, ora):
+    if storico_temp.get("giorno") != time.strftime("%Y-%m-%d", time.localtime(ora)):
+        return []
+    return storico_temp.get("punti", {}).get(ident, [])
+
+
+def fasce_di_oggi(z, ora):
+    """[[minuto, gradi]]: da che ora vale ogni temperatura del programma di oggi."""
+    if z["modo"] != "programma":
+        return []
+    t = time.localtime(ora)
+
+    def alle(minuti):
+        return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, minuti, 0, 0, 0, -1))
+
+    elenco, base = intervalli(z["fasce"], ora), z.get("base", z["manuale"])
+    inizio, fine = alle(0), alle(1440)
+    passi = []
+    for quando in sorted({inizio} | {x for i in elenco for x in i[:2] if inizio < x < fine}):
+        gradi, m = programmata(elenco, quando, base), time.localtime(quando)
+        if not passi or passi[-1][1] != gradi:
+            passi.append([m.tm_hour * 60 + m.tm_min, gradi])
+    return passi
+
+
 def segui_termostato():
     time.sleep(20)               # prima devono arrivare gli stati veri
     while True:
         try:
             regola_termostato()
+            with blocco:
+                annota_temperature(time.time())
         except Exception as e:
             print("Errore nel termostato:", repr(e), flush=True)
         time.sleep(5)
@@ -4656,6 +4714,12 @@ def stato_termostato():
                            and all(confermato(k) for k in suoi if k in chiesto_da)
                            and (z["chiama"] or z["gelo"] or any(k in chiesto_da for k in suoi) or z["testine"]))
     casa["fiamma"] = casa["scalda"] and any(z["fiamma"] for z in zone)
+    if aspetto()["termo"] == "giornata":
+        for z in zone + liberi:
+            z["giorno"] = [] if z.get("libera") else fasce_di_oggi(regime(z), ora)
+            z["storico"] = temperature_di_oggi(z["sensore"], ora)
+        suo = next((z["sensore"] for z in zone if z.get("centrale")), None)
+        casa["giorno"], casa["storico"] = fasce_di_oggi(termostato["casa"], ora), temperature_di_oggi(suo, ora)
     return {"liberi": liberi, "esterno": esterno, "caldaia_muta": caldaia_muta, "caldaia_accesa": caldaia_accesa, "attivo": attivo, "centralizzato": termostato["centralizzato"], "antigelo": termostato["antigelo"], "caldaia": termostato["caldaia"], "accesa": (chiede and not attesa) or gelo_fuori["attivo"], "attesa": attesa,
             "chiedono": sum(z["scalda"] for z in zone), "ritardo": termostato["ritardo"], "casa": casa, "zone": zone}
 
@@ -7272,11 +7336,18 @@ def con_tema_monitor(testo):
     return testo
 
 
+def stile_di_sempre(testo):
+    """Sul monitor il termostato resta com'e: gli stili di Aspetto sono per app, telefono e computer."""
+    return testo.replace('<html lang="it" ', '<html lang="it" data-termo-fermo ', 1)
+
+
 @app.get("/schermo", response_class=HTMLResponse)
 def pagina_schermo_touch(richiesta: Request = None):
     """Il pannello come lo vede il monitor: solo termostato, energia e allarme, con tasti da dito."""
     app_ = da_app(richiesta)
     testo = con_tema_monitor(vesti(PAGINA)).replace('<html lang="it" ', '<html lang="it" data-tocco data-app="%s" ' % VERSIONE if app_ else '<html lang="it" data-tocco ', 1)
+    if not app_:
+        testo = stile_di_sempre(testo)
     extra = SCHERMO_EXTRA.replace("__CARATTERE__", CARATTERE_MONITOR) + (APP_SCHERMO if app_ else "")
     risposta = HTMLResponse(testo.replace("</body></html>", extra + "</body></html>"))
     if app_:
@@ -7581,7 +7652,7 @@ def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
         fase = leggi_allarme()["stato"]["fase"]
     saver = conf["saver"] if conf["fermo"] == "orologio" else ""
     return {"conf": conf, "versione": VERSIONE, "notte": di_notte(conf, adesso), "urgente": fase in ("entrata", "allarme"),
-            "tema": tema_monitor(conf), "colonne": colonne_monitor(conf),
+            "tema": tema_monitor(conf), "colonne": colonne_monitor(conf), "termo": aspetto()["termo"],
             "foto": elenco_foto() if saver == "foto" else [],
             "temperature": temperature_scelte(conf) if saver == "temperature" or saver == "foto" and conf["foto_temp"] else [],
             "stanze": stanze_monitor(conf) if saver == "termostati" else []}
@@ -8639,7 +8710,7 @@ SCHERMO_EXTRA = r"""<style>
   addEventListener("touchstart", e=>{
     if(e.touches.length>1){if(parte) lascia(); return}
     const t = e.touches[0];
-    parte = !inVolo && !e.defaultPrevented && !e.target.closest("dialog, input, select, textarea, .ordina, #rotella") && !scorreDiLato(e.target)
+    parte = !inVolo && !e.defaultPrevented && !e.target.closest("dialog, input, select, textarea, .ordina, #rotella, .q-lato") && !scorreDiLato(e.target)
       ? {x:t.clientX, y:t.clientY, riposo:!riposo.hidden, cosa:e.target, scia:[]} : null;
     // movimento e fine si ascoltano su cio che si e toccato: se intanto il pannello lo ridisegna, il gesto non si perde
     if(parte) for(const [tipo,fa] of [["touchmove",muove],["touchend",finisce],["touchcancel",annulla]]) e.target.addEventListener(tipo, fa, {passive:tipo!=="touchmove"});
@@ -8740,12 +8811,14 @@ SCHERMO_EXTRA = r"""<style>
       if(risposta.status===401){location.href = "/accesso"; return}
       const j = await risposta.json();
       if(versione && j.versione!==versione){location.reload(); return}      // Raptor Hub aggiornato
+      const nellaApp = document.documentElement.hasAttribute("data-app");
       versione = j.versione; conf = j.conf; notte = j.notte; gradi = j.temperature||[];
       if(!Object.keys(inCorso).length) stanze = arrivate(j.stanze||[]);
       if((j.foto||[]).join()!==scatti.join()){scatti = j.foto||[]; quale = -1}
       misura();
       disegnaBarra();
       document.documentElement.dataset.tema = j.tema;
+      if(nellaApp && j.termo) document.documentElement.dataset.termo = j.termo;
       if(j.colonne && document.documentElement.dataset.colonne!==j.colonne){document.documentElement.dataset.colonne = j.colonne; impagina()}
       if(j.urgente && !urgente){ripasso = 0; lascia(); scopriPagina(); chiudiFinestre(); buio.hidden = true; riposo.hidden = true}
       urgente = j.urgente;
@@ -10620,6 +10693,90 @@ html[data-colonne="3"] #zone{grid-template-columns:repeat(auto-fit,minmax(max(mi
  .manopola .attuale{fill:var(--muto);font-size:22px;font-weight:700}
  .frecce{display:flex;justify-content:center;gap:56px;margin-top:-6px}
  .frecce .btn{width:72px;height:72px;border-radius:50%;font-size:34px;line-height:1;padding:0;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+/* stili del termostato: ogni scheda porta i suoi colori, chiari o scuri che siano il tema intorno */
+ .zona.st{--testo:#eef3fd;--testo2:#cdd6ea;--muto:#8e9cbc;--muto2:#a8b5d2;--accento:#ffc857;--scelto:#2d2713;--card:#182238;--card2:#1d2943;--btn:#25314f;--bordo-btn:#31416a;--bordo-card:#273453;--campo:#0f1628;--pallino:#27344f;--spento:#3c4a6c;--linea:#222d48;--verde:#45d995;--rosso:#ff7184;color:var(--testo);color-scheme:dark;border-color:var(--bordo-card)}
+ .zona.st.st-iride{background:radial-gradient(120% 70% at 50% 0%,#1d2742 0%,#0b111f 55%,#070a13 100%)}
+ .zona.st.st-sfera{background:radial-gradient(110% 70% at 50% 34%,#1b2646 0%,#0b111f 60%,#070a13 100%)}
+ .zona.st.st-colonna{background:#05070d;--btn:#121a2e;--bordo-btn:#33416a}
+ .zona.st.st-cifra{background:#0d0f1a}
+ .zona.st.st-giornata{background:#0b111f}
+ .zona.st.st-righello{background:#1a1d23;--btn:#2b2f38;--bordo-btn:#444a57;--card:#242830;--bordo-card:#343945}
+ .zona.st.st-quadrante{background:radial-gradient(100% 60% at 50% 38%,#10284a 0%,#0a1830 55%,#071020 100%);--btn:#152846;--bordo-btn:#3a4d70;--bordo-card:#1d3053}
+ .zona.st.st-minimal{background:#fdf8f1;--testo:#2b1d12;--testo2:#4a3a2c;--muto:#6f5f50;--muto2:#5c4d40;--accento:#b84a06;--scelto:#fbe4cc;--card:#fffdf9;--card2:#fffdf9;--btn:#fffdf9;--bordo-btn:#e4d6c6;--bordo-card:#eadfd2;--campo:#fff;--pallino:#efe7dd;--spento:#cfc3b4;--linea:#eadfd2;--verde:#067a40;--rosso:#c4173a;color-scheme:light}
+ .zona.st.st-minimal.centrale{background:#fff2d9}
+ .zona.st.scalda{border-color:#d97706}
+ .zona.st .btn.giallo{background:linear-gradient(180deg,#ffd784,#f6b53d);border-color:transparent;color:#231903}
+ .zona.st.st-minimal .btn.giallo{background:#fbd5ac;color:#2b1d12;box-shadow:none}
+ .zona.st.st-minimal .stato-d.si{background:#cdefd3;color:#10602a} .zona.st.st-minimal .stato-d.no{background:#efe7dd;color:#5c4d40}
+ .zona.st.st-minimal .stato-d.ko{background:#fbdde2;color:#9b1030} .zona.st.st-minimal .stato-d.allerta{background:#fde3c4;color:#8a4300} .zona.st.st-minimal .stato-d.moto{background:#fde3c4;color:#8a4300}
+/* i disegni */
+ .manopola.q text{fill:var(--testo);font-weight:600} .manopola.q text.q-t{fill:var(--testo)} .manopola.q text.q-m{fill:var(--muto2)}
+ .manopola.q text.q-a{fill:var(--caldo)} .manopola.q text.q-b{fill:#fff} .manopola.q text.q-l{fill:#ffb12b} .manopola.q text.q-g{fill:#ffc857}
+ .manopola.q text.q-acceso{filter:drop-shadow(0 0 7px rgba(255,160,30,.75))}
+ .manopola.q text.q-ombra{fill:#fff;filter:drop-shadow(0 2px 6px rgba(0,0,0,.75))}
+ .manopola.q .q-pomello{fill:#fff;stroke:#ffc857;stroke-width:5;cursor:grab;filter:drop-shadow(0 2px 5px rgba(0,0,0,.55))}
+ .manopola.q .q-lancetta{filter:drop-shadow(0 0 6px #ff3b30)}
+ .manopola.q .q-nastro{transition:transform .25s cubic-bezier(.2,.8,.3,1)}
+ .manopola.q svg.q-lato{touch-action:pan-y;cursor:grab}
+ .manopola.q .frecce{gap:48px;margin-top:8px;align-items:center}
+ .manopola.q .onda1{opacity:.6;animation:q-onda 9s linear infinite} .manopola.q .onda2{animation:q-onda 5s linear infinite}
+ .manopola.q .bolla{opacity:0;animation:q-bolla 4.5s ease-in infinite}
+ .manopola.q .macchia1{animation:q-macchia1 11s ease-in-out infinite} .manopola.q .macchia2{animation:q-macchia2 14s ease-in-out infinite} .manopola.q .macchia3{animation:q-macchia3 17s ease-in-out infinite}
+@keyframes q-onda{to{transform:translateX(-300px)}}
+@keyframes q-bolla{0%{transform:translateY(0);opacity:0}20%{opacity:.75}100%{transform:translateY(-120px);opacity:0}}
+@keyframes q-macchia1{50%{transform:translate(70px,50px)}} @keyframes q-macchia2{50%{transform:translate(-80px,-45px)}} @keyframes q-macchia3{50%{transform:translate(50px,-90px)}}
+@media (prefers-reduced-motion:reduce){.manopola.q *{animation:none!important;transition:none!important}}
+/* colonna: un unico blocco verticale, tasti squadrati */
+ .zona.st.st-colonna .frecce .btn,.zona.st.st-cifra .frecce .btn{border-radius:22px}
+ .zona.st.st-colonna .frecce .btn:last-of-type{background:var(--tasto-caldo,#ff9a2e);color:#0a0d15;border-color:transparent}
+ .zona.st.st-cifra .frecce .btn{background:rgba(255,255,255,.14);border-color:transparent;color:#fff;width:104px} .zona.st.st-cifra .frecce .btn:last-of-type{background:#fff;color:#14161f}
+ .zona.st.st-cifra .frecce{gap:12px}
+ .zona.st.st-righello .manopola .frecce .btn{background:radial-gradient(circle at 35% 28%,#59606f,#262a33 70%);border:4px solid #2b2f38;color:#fff;box-shadow:0 10px 20px rgba(0,0,0,.5)}
+ .zona.st.st-quadrante .manopola .frecce .btn{background:linear-gradient(160deg,#24395c,#132440);border-color:#45597f;color:#fff}
+/* minimal: i tasti stanno nel riquadro della temperatura impostata */
+ .manopola.q-minimal .frecce{background:#fde8d2;border-radius:22px;padding:12px;margin:2px 0 0;justify-content:space-between;gap:8px}
+ .zona.st.st-minimal .manopola .frecce .btn{background:#fff9f2;border:1px solid #efd5bd;color:#2b1d12;box-shadow:none;width:58px;height:58px;min-width:58px;min-height:58px;flex:none}
+ .min-centro{display:flex;flex-direction:column;align-items:center;flex:1;min-width:0;text-align:center;line-height:1.15}
+ .min-centro span{font-size:14px} .min-centro b{font-size:42px;font-weight:800;color:#c24e08;letter-spacing:-1px}
+ .min-caselle{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+ .min-casella{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 4px;border:1px solid #eadfd2;border-radius:16px;background:#fffdf9;min-width:0;text-align:center}
+ .min-casella>span:first-child{font-size:14px} .min-casella b{font-size:24px;font-weight:800} .min-casella .stato-d{white-space:normal}
+ .zona.st-minimal>.collegati{display:none}
+/* quanto spazio prendono nell'app: in verticale disegni grandi, di lato la scheda e alta come quella di sempre */
+ .manopola.q svg{max-width:calc(var(--alta-max,2000px)*var(--prop,1));margin:0 auto}
+ @media (max-width:520px) and (orientation:portrait){
+  html[data-tocco] #zone .manopola.q{max-width:270px}
+  html[data-tocco] #zone .manopola.q-giornata,html[data-tocco] #zone .manopola.q-minimal{max-width:310px}
+  html[data-tocco] #zone .zona.st-cifra .frecce .btn{width:100px;border-radius:18px}
+ }
+ @media (max-height:520px) and (orientation:landscape){
+  html[data-app] #zone .manopola.q{max-width:none;--alta-max:112px}
+  html[data-app] #zone .manopola.q .frecce{margin-top:2px}
+  html[data-app] #zone .manopola.q-minimal{--alta-max:52px}
+  html[data-app] #zone .manopola.q-minimal .frecce{margin:2px auto 0;padding:5px;max-width:240px;gap:4px;border-radius:14px}
+  html[data-app] #zone .manopola .min-centro span,html[data-app] #zone .manopola .min-caselle{display:none}
+  html[data-app] #zone .manopola .min-centro b{font-size:26px}
+ }
+ @media (max-height:380px) and (orientation:landscape){
+  html[data-app] #zone .manopola.q{--alta-max:86px}
+  html[data-app] #zone .manopola.q-minimal{--alta-max:44px}
+  html[data-app] #zone .manopola .min-centro b{font-size:22px}
+ }
+ @media (min-height:521px) and (max-height:640px) and (orientation:landscape){
+  html[data-app] #zone .manopola.q{max-width:none;--alta-max:142px}
+  html[data-app] #zone .manopola.q .frecce{margin-top:2px}
+  html[data-app] #zone .manopola.q-minimal{--alta-max:60px}
+  html[data-app] #zone .manopola.q-minimal .frecce{margin:2px auto 0;padding:6px;max-width:260px}
+  html[data-app] #zone .manopola .min-caselle{display:none}
+ }
+/* le anteprime in Aspetto */
+ .temi.stili-termo{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+ .tema.stile-termo{display:flex;flex-direction:column;gap:8px;padding:10px;justify-content:space-between}
+ .anteprima-termo{pointer-events:none;text-transform:none;font-weight:400;margin:0;padding:8px;border-radius:12px;flex:1;display:flex;flex-direction:column;justify-content:center}
+ .anteprima-termo.zona{gap:4px;padding:8px}
+ .anteprima-termo .min-centro b{font-size:22px} .anteprima-termo .min-centro span{font-size:10px} .anteprima-termo .min-casella b{font-size:14px} .anteprima-termo .min-casella span{font-size:9px;letter-spacing:-.2px}
+ .anteprima-termo .min-caselle{gap:4px;margin-top:6px} .anteprima-termo .min-casella{padding:6px 2px;gap:2px} .anteprima-termo .min-casella .stato-d{padding-left:4px;padding-right:4px}
+ .anteprima-termo .manopola.q-minimal .frecce{padding:4px}
  #editor h3{margin-top:18px}
  .regola .scritte{flex:1 1 100%;min-width:0}
  .regola .capo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
@@ -12438,9 +12595,52 @@ const punto = a => [150+120*Math.cos(a*Math.PI/180), 150+120*Math.sin(a*Math.PI/
 const arco = (da, a) => "M "+punto(da)+" A 120 120 0 "+(a-da>180?1:0)+" 1 "+punto(a);
 const tinta = t => "hsl("+Math.round(210 - (Math.min(24,Math.max(15,t))-15)/9*190)+" 85% 50%)";   // dal blu all'arancio
 
-function manopola(z){
-  const attiva = !z.segue;
-  const blocco = el("div","","manopola"+(attiva?"":" seguita"));
+// ------- stili del termostato (Impostazioni → Aspetto): cambia solo il disegno, i comandi sono quelli di sempre
+const STILI_TERMO = [["attuale","Attuale"],["iride","Iride del rapace"],["sfera","Sfera liquida"],["colonna","Colonna di calore"],
+  ["cifra","Cifra gigante"],["giornata","La giornata"],["righello","Righello"],["quadrante","Quadrante"],["minimal","Minimal"]];
+const stileTermo = () => {const d = document.documentElement.dataset, s = d.termo; return !("termoFermo" in d) && STILI_TERMO.some(x=>x[0]===s) ? s : "attuale"};
+const classeTermo = () => stileTermo()==="attuale" ? "" : " st st-"+stileTermo();
+let nDisegno = 0;                       // ogni disegno ha le sue sfumature: i nomi non si devono ripetere
+
+const caldo = z => !!(z.fiamma || z.scalda);
+const oraScritta = z => z.temp===null || z.temp===undefined ? "ora --" : "ora "+gradi(z.temp);
+const umidScritta = z => z.umidita===null || z.umidita===undefined ? "" : z.umidita.toFixed(1).replace(".",",")+"%";
+const TINTE = z => caldo(z) ? ["#b83a0c","#ff8a1f","#ffe27a"] : ["#0b6e6a","#17c9a8","#b8fff0"];
+function tela(alta, z){
+  const s = SVG("svg",{viewBox:"0 0 300 "+alta});
+  s.style.setProperty("--caldo", caldo(z) ? "#ffa63d" : "#3fe3c0");
+  return s;
+}
+function scritta(s, x, y, testo, classe, dove){
+  const e = SVG("text",{x:x, y:y, class:classe||"", "text-anchor":dove||"middle"});
+  e.textContent = testo; s.append(e); return e;
+}
+function sfumatura(s, tipo, attr, colori){
+  const id = "sf"+(++nDisegno), g = SVG(tipo, Object.assign({id:id}, attr));
+  for(const [dove,colore,pieno] of colori) g.append(SVG("stop",{offset:dove, "stop-color":colore, "stop-opacity":pieno===undefined?1:pieno}));
+  const d = SVG("defs",{}); d.append(g); s.append(d);
+  return "url(#"+id+")";
+}
+function fuoco(s, z, x, y, scala){     // solo quando i relè hanno confermato, come nella manopola di sempre
+  if(!z.fiamma) return;
+  const f = SVG("g",{class:"fiamma",transform:"translate("+x+","+y+") scale("+scala+")",role:"img","aria-label":"Riscaldamento acceso"}), n = SVG("title",{});
+  n.textContent = "Riscaldamento acceso";
+  f.append(n, SVG("path",{d:"M12 0C13 6 21 9 21 18a9 9 0 0 1-18 0C3 13 6 10 8 8c0 4 2 5 3 5C9 8 10 3 12 0Z",fill:"#ff6a00"}),
+    SVG("path",{d:"M12 13c1 4 5 5 5 9a5 5 0 0 1-10 0c0-4 4-5 5-9Z",fill:"#ffd21f"}));
+  s.append(f);
+}
+const polare = (cx, cy, r, a) => [cx+r*Math.cos(a*Math.PI/180), cy+r*Math.sin(a*Math.PI/180)];
+const arcoR = (cx, cy, r, da, a) => "M "+polare(cx,cy,r,da)+" A "+r+" "+r+" 0 "+(a-da>180?1:0)+" 1 "+polare(cx,cy,r,a);
+function angoloDito(cx, cy, x, y){      // dal punto toccato ai gradi, sui tre quarti di cerchio
+  const a = (Math.atan2(y-cy,x-cx)*180/Math.PI+360)%360;
+  let q = (a-135+360)%360; if(q>270) q = q>315 ? 0 : 270;
+  return 5+q/270*25;
+}
+// le animazioni non ripartono a ogni aggiornamento: si riprende dal punto in cui erano
+const inMoto = (e, durata) => {e.style.animationDelay = "-"+((Date.now()/1000)%durata).toFixed(2)+"s"; return e};
+const sulPunto = (x, y, p) => Math.hypot(x-p[0], y-p[1]) <= 34;
+
+function disegnoClassico(z, attiva){
   const s = SVG("svg",{viewBox:"0 0 300 265"});
   const testo = (y, classe, t) => {const e = SVG("text",{x:150,y:y,class:classe,"text-anchor":"middle"}); e.textContent = t; return e};
   const fondo = SVG("path",{d:arco(135,405),class:"binario"}), pieno = SVG("path",{class:"pieno"}), pomello = SVG("circle",{r:19,class:"pomello"});
@@ -12449,56 +12649,340 @@ function manopola(z){
   if(z.temp!==null){const [x,y] = punto(giro(z.temp)); const t = SVG("circle",{cx:x,cy:y,r:6,class:"segno-ora"}); const n = SVG("title",{}); n.textContent = "Temperatura di adesso"; t.append(n); s.append(t)}
   s.append(pomello, sopra, grande, sotto);
   if(z.umidita!==null && z.umidita!==undefined) s.append(testo(241,"umido","Umidità "+z.umidita.toFixed(1).replace(".",",")+"%"));
-  if(z.fiamma){                        // fiammella: solo quando i relè hanno confermato
-    const f = SVG("g",{class:"fiamma",transform:"translate(132,46) scale(1.5)",role:"img","aria-label":"Riscaldamento acceso"}), n = SVG("title",{});
-    n.textContent = "Riscaldamento acceso";
-    f.append(n, SVG("path",{d:"M12 0C13 6 21 9 21 18a9 9 0 0 1-18 0C3 13 6 10 8 8c0 4 2 5 3 5C9 8 10 3 12 0Z",fill:"#ff6a00"}),
-      SVG("path",{d:"M12 13c1 4 5 5 5 9a5 5 0 0 1-10 0c0-4 4-5 5-9Z",fill:"#ffd21f"}));
-    s.append(f);
+  fuoco(s, z, 132, 46, 1.5);
+  return {s:s, mostra(v){
+      const a = giro(v), [x,y] = punto(a);
+      pieno.setAttribute("d", a>135 ? arco(135,a) : ""); pieno.style.stroke = pomello.style.stroke = tinta(v);
+      pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.display = attiva ? "" : "none";
+      sopra.textContent = "impostata"; grande.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,punto(giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
+}
+
+function disegnoIride(z, attiva){
+  const s = tela(322, z), [c1,c2,c3] = TINTE(z);
+  const g = sfumatura(s, "linearGradient", {x1:0,y1:1,x2:1,y2:0}, [[0,c1],[.55,c2],[1,c3]]);
+  s.append(SVG("circle",{cx:150,cy:150,r:146,fill:"#0a0f1c",stroke:"#38466b","stroke-width":2}),
+    SVG("circle",{cx:150,cy:150,r:139,fill:"none",stroke:"#1a2440","stroke-width":6}));
+  const spente = SVG("path",{stroke:"#2a3556","stroke-width":2.6,"stroke-linecap":"round",fill:"none"});
+  const accese = SVG("path",{stroke:g,"stroke-width":3,"stroke-linecap":"round",fill:"none"});
+  s.append(spente, accese, SVG("circle",{cx:150,cy:150,r:78,fill:"#05070d",stroke:g,"stroke-width":2.2}));
+  if(z.temp!==null){
+    const q = giro(z.temp), t = SVG("path",{d:"M"+polare(150,150,130,q)+" L"+polare(150,150,144,q-3.4)+" L"+polare(150,150,144,q+3.4)+" Z",fill:"#ffffff"}), n = SVG("title",{});
+    n.textContent = "Temperatura di adesso"; t.append(n); s.append(t);
   }
+  const pomello = SVG("circle",{r:11,class:"q-pomello"}); if(attiva) s.append(pomello);
+  scritta(s,150,126,"impostata","q-m").style.fontSize = "14px";
+  const grande = scritta(s,150,166,"","q-t"); grande.style.cssText = "font-size:41px;font-weight:300";
+  scritta(s,150,194,oraScritta(z),"q-a").style.cssText = "font-size:15px;font-weight:800";
+  if(umidScritta(z)) scritta(s,150,316,"Umidità "+umidScritta(z),"q-m").style.cssText = "font-size:15px;font-weight:700";
+  fuoco(s, z, 140, 80, .85);
+  return {s:s, mostra(v){
+      const fin = giro(v); let si = "", no = "";
+      for(let i=0;i<=90;i++){
+        const a = 135+i*3, tratto = "M"+polare(150,150,86,a)+" L"+polare(150,150,[128,121,125,117,127,123][i%6],a)+" ";
+        if(a<=fin+.01) si += tratto; else no += tratto;
+      }
+      accese.setAttribute("d", si || "M0 0"); spente.setAttribute("d", no || "M0 0");
+      const [x,y] = polare(150,150,134,fin); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = c2;
+      grande.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,polare(150,150,134,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
+}
+
+function disegnoSfera(z, attiva){
+  const s = tela(312, z), [c1,c2] = caldo(z) ? ["#d9480f","#ff9a2e"] : ["#0f766e","#22d3b0"];
+  const fondo = sfumatura(s, "radialGradient", {cx:.5,cy:.4,r:.65}, [[0,"#202c4a"],[1,"#0b1020"]]);
+  const luce = sfumatura(s, "radialGradient", {cx:.5,cy:.5,r:.5}, [[0,"#ffffff",.34],[1,"#ffffff",0]]);
+  const id = "sf"+(++nDisegno), taglio = SVG("clipPath",{id:id}); taglio.append(SVG("circle",{cx:150,cy:150,r:116}));
+  s.append(taglio, SVG("path",{d:arcoR(150,150,136,135,405),fill:"none",stroke:"#2a3556","stroke-width":6,"stroke-linecap":"round"}));
+  const fatto = SVG("path",{fill:"none",stroke:c2,"stroke-width":6,"stroke-linecap":"round"});
+  s.append(fatto, SVG("circle",{cx:150,cy:150,r:116,fill:fondo}));
+  const dentro = SVG("g",{"clip-path":"url(#"+id+")"}), acqua = SVG("g",{});
+  const onda = (colore, su, sale, classe, durata) => {
+    const p = SVG("path",{d:"M0 "+su+" Q75 "+(su-sale)+" 150 "+su+" T300 "+su+" T450 "+su+" T600 "+su+" T750 "+su+" T900 "+su+" V340 H0 Z",fill:colore,class:classe});
+    acqua.append(inMoto(p,durata));
+  };
+  onda(c1,22,22,"onda1",9); onda(c2,32,-22,"onda2",5);
+  dentro.append(acqua);
+  for(const [x,y,r,dopo] of [[104,252,5,0],[196,258,3.5,1.4],[154,246,2.5,2.6]]){
+    const b = SVG("circle",{cx:x,cy:y,r:r,fill:"#ffffff",class:"bolla"}); b.style.animationDelay = dopo+"s"; dentro.append(b);
+  }
+  s.append(dentro, SVG("ellipse",{cx:126,cy:82,rx:62,ry:34,fill:luce}),
+    SVG("circle",{cx:150,cy:150,r:116,fill:"none",stroke:"#ffffff","stroke-opacity":.16,"stroke-width":2}));
+  const pomello = SVG("circle",{r:11,class:"q-pomello"}); if(attiva) s.append(pomello);
+  scritta(s,150,112,"impostata","q-ombra").style.cssText = "font-size:14px;font-weight:700";
+  const grande = scritta(s,150,166,"","q-ombra"); grande.style.cssText = "font-size:58px;font-weight:800;letter-spacing:-2px";
+  scritta(s,150,196,oraScritta(z),"q-ombra").style.cssText = "font-size:16px;font-weight:800";
+  if(umidScritta(z)) scritta(s,150,306,"Umidità "+umidScritta(z),"q-m").style.cssText = "font-size:15px;font-weight:700";
+  fuoco(s, z, 140, 56, .9);
+  return {s:s, mostra(v){
+      const a = giro(v), [x,y] = polare(150,150,136,a);
+      acqua.setAttribute("transform","translate(0,"+(212-(v-5)/25*186).toFixed(1)+")");
+      fatto.setAttribute("d", a>135 ? arcoR(150,150,136,135,a) : "M0 0");
+      pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = c2;
+      grande.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,polare(150,150,136,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
+}
+
+function disegnoColonna(z, attiva){
+  const s = tela(292, z), su = n => 262-(n-5)/25*232;
+  s.append(SVG("rect",{x:18,y:4,width:88,height:284,rx:44,fill:"#0d1322",stroke:"#26324f"}));
+  const scala = ["#2f6bff","#22b8d6","#2fd6a0","#b6dc4a","#ffc23a","#ff8a1f","#ff4d2a"], tacche = [];
+  const qui = z.temp===null ? null : Math.round(Math.min(30,Math.max(6,z.temp)));
+  for(let n=6;n<=30;n++){
+    const r = SVG("rect",{x:n===qui?25:32, y:su(n)-3.5, width:n===qui?74:60, height:7, rx:3});
+    if(n===qui){r.setAttribute("stroke","#ffffff"); r.setAttribute("stroke-width",2); const t = SVG("title",{}); t.textContent = "Temperatura di adesso"; r.append(t)}
+    s.append(r); tacche.push([n,r]);
+  }
+  const pomello = SVG("circle",{cx:114,r:10,class:"q-pomello"}); if(attiva) s.append(pomello);
+  scritta(s,138,42,"impostata","q-m","start").style.fontSize = "15px";
+  const grande = scritta(s,134,100,"","q-t","start"); grande.style.cssText = "font-size:54px;font-weight:300;letter-spacing:-2px";
+  const righe = [["Ora", z.temp===null?"--":gradi(z.temp)], ["Umidità", umidScritta(z)||"--"], ["Calore", z.fiamma?"acceso":z.scalda?"in attesa":"spento"]];
+  righe.forEach(([nome,valore],i)=>{
+    const y = 158+i*40;
+    scritta(s,138,y,nome,"q-m","start").style.fontSize = "16px";
+    scritta(s,294,y,valore,i===2 && caldo(z)?"q-a":"q-t","end").style.cssText = "font-size:16px;font-weight:800";
+    s.append(SVG("line",{x1:138,x2:294,y1:y+14,y2:y+14,stroke:"#26324f"}));
+  });
+  fuoco(s, z, 266, 16, 1);
+  return {s:s, mostra(v){
+      for(const [n,r] of tacche) r.setAttribute("fill", n<=Math.round(v) ? scala[Math.min(6,Math.floor((n-6)/25*7))] : "#1a2238");
+      pomello.setAttribute("cy",su(v)); pomello.style.stroke = scala[Math.min(6,Math.max(0,Math.floor((v-6)/25*7)))];
+      grande.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,[114,su(v)]), leggi:(x,y) => 5+(262-y)/232*25};
+}
+
+function disegnoCifra(z, attiva){
+  const s = tela(300, z), id = "sf"+(++nDisegno), taglio = SVG("clipPath",{id:id}), dentro = SVG("g",{"clip-path":"url(#"+id+")"});
+  taglio.append(SVG("rect",{x:0,y:0,width:300,height:300,rx:28}));
+  s.append(taglio, dentro);
+  dentro.append(SVG("rect",{x:0,y:0,width:300,height:300,fill:caldo(z)?"#2a0b1c":"#04202c"}));
+  const macchie = caldo(z) ? ["#e2521b","#b4235a","#c98a12"] : ["#0b7f8c","#1f4fbf","#0f8f6a"];
+  [[50,40,170],[270,130,160],[60,260,140]].forEach(([x,y,r],i)=>{
+    const g = sfumatura(s, "radialGradient", {cx:.5,cy:.5,r:.5}, [[0,macchie[i],.95],[.55,macchie[i],.6],[1,macchie[i],0]]);
+    dentro.append(inMoto(SVG("circle",{cx:x,cy:y,r:r,fill:g,class:"macchia"+(i+1)}), [11,14,17][i]));
+  });
+  scritta(s,150,36,"impostata","q-b").style.cssText = "font-size:15px;font-weight:600";
+  const intero = scritta(s,206,162,"","q-b","end"); intero.style.cssText = "font-size:140px;font-weight:200;letter-spacing:-8px";
+  scritta(s,212,92,"°","q-b","start").style.cssText = "font-size:46px;font-weight:200";
+  const decimo = scritta(s,212,160,"","q-b","start"); decimo.style.cssText = "font-size:46px;font-weight:400";
+  const frase = scritta(s,150,192,"","q-b"); frase.style.fontSize = "15px";
+  scritta(s,150,222,oraScritta(z)+(umidScritta(z)?"   ·   umidità "+umidScritta(z):""),"q-b").style.cssText = "font-size:15px;font-weight:700";
+  s.append(SVG("line",{x1:34,x2:266,y1:264,y2:264,stroke:"#ffffff","stroke-opacity":.28,"stroke-width":6,"stroke-linecap":"round"}));
+  const fatto = SVG("line",{x1:34,y1:264,y2:264,stroke:"#ffffff","stroke-width":6,"stroke-linecap":"round"});
+  const pomello = SVG("circle",{cy:264,r:12,class:"q-pomello"}); s.append(fatto); if(attiva) s.append(pomello);
+  fuoco(s, z, 260, 18, 1);
+  const su = v => 34+(v-5)/25*232;
+  return {s:s, mostra(v){
+      const [a,b] = gradi(v).replace("°","").split(",");
+      intero.textContent = a; decimo.textContent = ","+b;
+      frase.textContent = z.temp===null ? "" : v-z.temp>.05 ? "mancano "+gradi(v-z.temp)+" per arrivarci" : "la stanza è già calda";
+      fatto.setAttribute("x2",su(v)); pomello.setAttribute("cx",su(v)); pomello.style.stroke = macchie[0];
+    },
+    presa:(x,y,v) => Math.abs(y-264)<=30 && Math.abs(x-su(v))<=34, leggi:x => 5+(x-34)/232*25};
+}
+
+function disegnoGiornata(z, attiva){
+  // col telefono di lato lo spazio e poco: resta il grafico, piu grande, senza legenda e fasce
+  const corta = "app" in document.documentElement.dataset && matchMedia("(max-height:520px) and (orientation:landscape)").matches;
+  const s = tela(corta ? 262 : 332, z), colore = "#ff9a2e";
+  const area = sfumatura(s, "linearGradient", {x1:0,y1:0,x2:0,y2:1}, [[0,colore,.5],[1,colore,0]]);
+  scritta(s,2,46,z.temp===null?"--":gradi(z.temp),"q-t","start").style.cssText = "font-size:48px;font-weight:300;letter-spacing:-2px";
+  scritta(s,4,68,"adesso"+(umidScritta(z)?", umidità "+umidScritta(z):""),"q-m","start").style.fontSize = "13px";
+  const grande = scritta(s,298,42,"","q-a","end"); grande.style.cssText = "font-size:34px;font-weight:800";
+  scritta(s,298,66,"impostata","q-m","end").style.fontSize = "13px";
+  s.append(SVG("rect",{x:0,y:80,width:300,height:178,rx:18,fill:"#131b30"}));
+  const passi = z.modo==="programma" && z.giorno && z.giorno.length ? z.giorno : null;
+  const adesso = new Date(), ora = adesso.getHours()*60+adesso.getMinutes();
+  const punti = (z.storico||[]).filter(p=>p[0]<=ora);
+  if(z.temp!==null) punti.push([ora, z.temp]);
+  const tutte = [...punti.map(p=>p[1]), ...(passi ? passi.map(p=>p[1]) : []), z.obiettivo];
+  const basso = Math.floor(Math.min(...tutte))-1, alto = Math.max(Math.ceil(Math.max(...tutte))+1, basso+6);
+  const ax = m => 30+m/1440*260, ay = t => 224-(Math.min(alto,Math.max(basso,t))-basso)/(alto-basso)*130;
+  for(const t of [basso+1, Math.round((basso+alto)/2), alto-1]){
+    s.append(SVG("line",{x1:30,x2:290,y1:ay(t),y2:ay(t),stroke:"#26324f"}));
+    scritta(s,6,ay(t)+4,t+"°","q-m","start").style.fontSize = "11px";
+  }
+  for(const h of [0,6,12,18,24]) scritta(s,ax(h*60),244,String(h).padStart(2,"0"),"q-m").style.fontSize = "11px";
+  const sotto = SVG("path",{fill:area}), linea = SVG("path",{fill:"none",stroke:colore,"stroke-width":2.8,"stroke-linejoin":"round"});
+  s.append(sotto, linea);
+  if(punti.length>1) s.append(SVG("path",{d:"M"+punti.map(p=>ax(p[0]).toFixed(1)+" "+ay(p[1]).toFixed(1)).join(" L"),fill:"none",stroke:"#7fb8ff","stroke-width":2.4,"stroke-linejoin":"round","stroke-linecap":"round"}));
+  s.append(SVG("line",{x1:ax(ora),x2:ax(ora),y1:88,y2:228,stroke:"#ffffff","stroke-width":1.4,"stroke-dasharray":"3 4"}));
+  if(z.temp!==null) s.append(SVG("circle",{cx:ax(ora),cy:ay(z.temp),r:5,fill:"#ffffff"}));
+  const pomello = SVG("circle",{cx:ax(ora),r:9,class:"q-pomello"}); if(attiva) s.append(pomello);
+  if(!corta){
+    s.append(SVG("rect",{x:66,y:264,width:16,height:3,fill:colore}), SVG("rect",{x:178,y:264,width:16,height:3,fill:"#7fb8ff"}));
+    scritta(s,88,270,"impostata","q-m","start").style.fontSize = "12px";
+    scritta(s,200,270,"misurata","q-m","start").style.fontSize = "12px";
+  }
+  // le fasce di oggi: quattro intorno a quella in corso, che segue la temperatura scelta
+  let corrente = -1, qui = null;
+  if(passi) corrente = Math.max(0, passi.filter(p=>p[0]<=ora).length-1);
+  if(passi && !corta){
+    const da = Math.max(0, Math.min(corrente-1, passi.length-4));
+    const viste = passi.slice(da,da+4), inizio = (4-viste.length)*38.5;     // poche fasce stanno al centro
+    viste.forEach((p,i)=>{
+      const x = inizio+i*77, si = da+i===corrente;
+      s.append(SVG("rect",{x:x+1,y:283,width:67,height:46,rx:12,fill:si?"#2d2713":"#182238",stroke:si?"#ffc857":"#182238","stroke-width":2}));
+      scritta(s,x+34,300,String(Math.floor(p[0]/60)).padStart(2,"0")+":"+String(p[0]%60).padStart(2,"0"),si?"q-g":"q-m").style.fontSize = "12px";
+      const t = scritta(s,x+34,321,gradi(p[1]),"q-t"); t.style.cssText = "font-size:16px;font-weight:800"; if(si) qui = t;
+    });
+  }else if(!corta) scritta(s,150,310,"Manuale: la temperatura resta quella scelta","q-m").style.fontSize = "13px";
+  fuoco(s, z, 140, 22, 1);
+  return {s:s, mostra(v){
+      let d;
+      if(passi){
+        const t = i => i===corrente ? v : passi[i][1];
+        d = "M"+ax(0)+" "+ay(t(0));
+        for(let i=1;i<passi.length;i++) d += " H"+ax(passi[i][0]).toFixed(1)+" V"+ay(t(i)).toFixed(1);
+        d += " H"+ax(1440);
+      }else d = "M"+ax(0)+" "+ay(v)+" H"+ax(1440);
+      linea.setAttribute("d",d); sotto.setAttribute("d",d+" V224 H30 Z");
+      pomello.setAttribute("cy",ay(v)); pomello.style.stroke = colore;
+      grande.textContent = gradi(v); if(qui) qui.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,[ax(ora),ay(v)]), leggi:(x,y) => basso+(224-y)/130*(alto-basso)};
+}
+
+function disegnoRighello(z, attiva){
+  const s = tela(256, z), ambra = "#ffb12b", id = "sf"+(++nDisegno), taglio = SVG("clipPath",{id:id});
+  taglio.append(SVG("rect",{x:6,y:146,width:288,height:102}));
+  s.append(taglio, SVG("rect",{x:3,y:3,width:294,height:250,rx:18,fill:"#0d0a05",stroke:"#2b2f38","stroke-width":6}));
+  scritta(s,150,32,"impostata","q-l").style.fontSize = "15px";
+  const grande = scritta(s,150,100,"","q-l"); grande.style.cssText = "font-size:66px;font-weight:300";
+  grande.classList.add("q-acceso");
+  scritta(s,20,130,oraScritta(z),"q-l","start").style.fontSize = "16px";
+  if(umidScritta(z)) scritta(s,280,130,"umidità "+umidScritta(z),"q-l","end").style.fontSize = "16px";
+  s.append(SVG("line",{x1:6,x2:294,y1:146,y2:146,stroke:"#3a2a0c"}));
+  const finestra = SVG("g",{"clip-path":"url(#"+id+")"}), nastro = SVG("g",{class:"q-nastro"});
+  let fini = "", grosse = "";
+  for(let n=5;n<=30;n++){
+    const x = (n-5)*40;
+    grosse += "M"+x+" 156 V192 ";
+    if(n<30) for(let k=1;k<4;k++) fini += "M"+(x+k*10)+" 156 V"+(k===2?180:172)+" ";
+    scritta(nastro,x,224,String(n),"q-l").style.cssText = "font-size:19px;font-weight:600";
+  }
+  nastro.append(SVG("path",{d:fini,stroke:"#8a6420","stroke-width":2}), SVG("path",{d:grosse,stroke:ambra,"stroke-width":3}));
+  finestra.append(nastro); s.append(finestra);
+  const buio = sfumatura(s, "linearGradient", {x1:0,y1:0,x2:1,y2:0}, [[0,"#0d0a05",1],[.26,"#0d0a05",0],[.74,"#0d0a05",0],[1,"#0d0a05",1]]);
+  s.append(SVG("rect",{x:6,y:147,width:288,height:101,fill:buio}),
+    SVG("rect",{x:148,y:146,width:4,height:102,fill:"#ff3b30",class:"q-lancetta"}));
+  fuoco(s, z, 264, 14, 1);
+  let x0 = 0, v0 = 0;
+  return {s:s, lato:true, mostra(v){
+      nastro.style.transform = "translate("+(150-(v-5)*40)+"px,0px)";
+      grande.textContent = gradi(v);
+    },
+    presa:(x,y,v) => {x0 = x; v0 = v; return y>=140}, leggi:x => v0-(x-x0)/40};
+}
+
+function disegnoQuadrante(z, attiva){
+  const s = tela(290, z);
+  const g = sfumatura(s, "linearGradient", {gradientUnits:"userSpaceOnUse",x1:26,y1:0,x2:274,y2:0},
+    [[0,"#1673ff"],[.22,"#63b4ff"],[.48,"#ffd9a8"],[.68,"#ff9433"],[1,"#ff5b12"]]);
+  s.append(SVG("path",{d:arcoR(150,150,126,135,405),fill:"none",stroke:g,"stroke-width":17,"stroke-linecap":"round"}));
+  let tacche = "";
+  for(let i=0;i<=36;i++){const a = 135+i*7.5; tacche += "M"+polare(150,150,110,a)+" L"+polare(150,150,i%6===0?100:105,a)+" "}
+  s.append(SVG("path",{d:tacche,stroke:"#8fa3c6","stroke-width":1.5,"stroke-linecap":"round",fill:"none"}),
+    SVG("line",{x1:92,x2:208,y1:152,y2:152,stroke:"#3a4d70"}));
+  scritta(s,150,98,"Impostata","q-m").style.fontSize = "15px";
+  const grande = scritta(s,150,140,"","q-t"); grande.style.cssText = "font-size:44px;font-weight:800";
+  scritta(s,150,174,"Misurata","q-m").style.fontSize = "13px";
+  scritta(s,150,202,z.temp===null?"--":gradi(z.temp),"q-t").style.fontSize = "26px";
+  s.append(SVG("path",{d:"M136 216c-5 6 5 9 0 15s0 7 0 7M150 216c-5 6 5 9 0 15s0 7 0 7M164 216c-5 6 5 9 0 15s0 7 0 7",
+    fill:"none",stroke:z.fiamma?"#ff7a1f":"#2c4065","stroke-width":3,"stroke-linecap":"round",role:"img","aria-label":z.fiamma?"Riscaldamento acceso":"Riscaldamento spento"}));
+  const pomello = SVG("circle",{r:15,class:"q-pomello"}); if(attiva) s.append(pomello);
+  if(umidScritta(z)) scritta(s,150,278,"Umidità "+umidScritta(z),"q-t").style.cssText = "font-size:16px;font-weight:700";
+  return {s:s, mostra(v){
+      const [x,y] = polare(150,150,126,giro(v)); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = "#0a1830";
+      grande.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,polare(150,150,126,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
+}
+
+function disegnoMinimal(z, attiva){
+  const s = tela(122, z);
+  scritta(s,150,20,"Temperatura misurata","q-t").style.fontSize = "16px";
+  const t = scritta(s,150,104,z.temp===null?"--":gradi(z.temp),"q-t"); t.style.cssText = "font-size:86px;font-weight:800;letter-spacing:-3px";
+  const centro = el("div","","min-centro"), valore = el("b");
+  centro.append(el("span","Temperatura impostata"), valore);
+  const sotto = el("div","","min-caselle"), umido = el("div","","min-casella"), stato = el("div","","min-casella");
+  umido.append(el("span","Umidità"), el("b",umidScritta(z)||"--"));
+  stato.append(el("span", z.attuatori && z.attuatori.length ? "Collegati" : "Riscaldamento"));
+  if(z.attuatori && z.attuatori.length) stato.append(...z.attuatori.map(etichettaAttuatore));
+  else stato.append(el("span", z.fiamma?"acceso":z.scalda?"in attesa":"spento", "stato-d "+(caldo(z)?"allerta":"no")));
+  sotto.append(umido, stato);
+  return {s:s, centro:centro, sotto:sotto, mostra(v){valore.textContent = gradi(v)}};
+}
+
+const DISEGNI_TERMO = {attuale:disegnoClassico, iride:disegnoIride, sfera:disegnoSfera, colonna:disegnoColonna, cifra:disegnoCifra,
+  giornata:disegnoGiornata, righello:disegnoRighello, quadrante:disegnoQuadrante, minimal:disegnoMinimal};
+
+function manopola(z, quale){
+  const stile = quale || stileTermo(), attiva = !z.segue;
+  const blocco = el("div","","manopola"+(attiva?"":" seguita")+(stile==="attuale"?"":" q q-"+stile));
+  const d = DISEGNI_TERMO[stile](z, attiva), s = d.s;
   blocco.append(s);
+  if(stile!=="attuale") blocco.style.setProperty("--prop", (300/Number(s.getAttribute("viewBox").split(" ")[3])).toFixed(3));
   let v = z.obiettivo;
   const mostra = () => {
-    const a = giro(v), [x,y] = punto(a);
-    pieno.setAttribute("d", a>135 ? arco(135,a) : ""); pieno.style.stroke = pomello.style.stroke = tinta(v);
-    blocco.style.setProperty("--tinta", tinta(v));
-    pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.display = attiva ? "" : "none";
-    sopra.textContent = "impostata"; grande.textContent = gradi(v);
+    d.mostra(v); blocco.style.setProperty("--tinta", tinta(v));
     s.setAttribute("aria-valuenow",v); s.setAttribute("aria-valuetext",gradi(v));
   };
   mostra();
-  if(!attiva) return blocco;
+  const centrale = () => {if(!d.centro) return; const f = el("div","","frecce"); f.append(d.centro); return f};
+  if(!attiva){
+    if(d.centro) blocco.append(centrale());
+    if(d.sotto) blocco.append(d.sotto);
+    return blocco;
+  }
 
   const scegli = t => {v = Math.min(30,Math.max(5,Math.round(t*10)/10)); mostra()};
   const manda = () => {
     clearTimeout(daMandare[z.id]);
     daMandare[z.id] = setTimeout(async()=>{delete daMandare[z.id]; await mandaTermostato("/api/termostato/zona/"+z.id,{comando:"imposta", temp:v})},600);
   };
-  const posto = (cx, cy) => {          // distanza dal centro e angolo del dito
-    const r = s.getBoundingClientRect(), k = 300/r.width, x = (cx-r.left)*k-150, y = (cy-r.top)*k-150;
-    return [Math.hypot(x,y), (Math.atan2(y,x)*180/Math.PI+360)%360];
-  };
-  const sulPallino = (cx, cy) => {     // vero solo se il dito e sul pallino (con un piccolo margine)
-    const r = s.getBoundingClientRect(), k = 300/r.width, [x,y] = punto(giro(v));
-    return Math.hypot((cx-r.left)*k-x, (cy-r.top)*k-y) <= 34;
-  };
   let scatto = null;       // il pallino scatta a ogni mezzo grado, come una manopola
-  const segui = a => {
-    let q = (a-135+360)%360; if(q>270) q = q>315 ? 0 : 270;
+  const segui = t => {
     if(scatto===null) scatto = Math.floor(v*2);
-    scegli(5+q/270*25);
+    scegli(t);
     if(Math.floor(v*2)!==scatto){scatto = Math.floor(v*2); if(window.raptorClick) raptorClick.tic()}
   };
-  // solo il pallino ferma la pagina; tutto il resto della manopola scorre come sempre
-  s.addEventListener("touchstart",e=>{if(sulPallino(e.touches[0].clientX,e.touches[0].clientY)) e.preventDefault()},{passive:false});
-  s.onpointerdown = e => {
-    if(!sulPallino(e.clientX,e.clientY)) return;
-    const a = posto(e.clientX,e.clientY)[1];
-    e.preventDefault(); dito = true; clearTimeout(daMandare[z.id]); delete daMandare[z.id];
-    s.setPointerCapture(e.pointerId); segui(a);
-    s.onpointermove = m => segui(posto(m.clientX,m.clientY)[1]);
-    s.onpointerup = s.onpointercancel = () => {s.onpointermove = s.onpointerup = s.onpointercancel = null; dito = false; manda()};
-  };
+  if(d.presa){
+    const posto = (cx, cy) => {const r = s.getBoundingClientRect(), k = 300/r.width; return [(cx-r.left)*k, (cy-r.top)*k]};
+    const molla = () => {s.onpointermove = s.onpointerup = s.onpointercancel = null; dito = false};
+    if(d.lato){          // scala che scorre di lato: in su e in giu si continua a scorrere la pagina
+      s.classList.add("q-lato");
+      s.onpointerdown = e => {
+        const [x,y] = posto(e.clientX,e.clientY);
+        if(!d.presa(x,y,v)) return;
+        const da = e.clientX, prima = v; let partito = false;
+        s.onpointermove = m => {
+          if(!partito){
+            if(Math.abs(m.clientX-da)<8) return;
+            partito = true; dito = true; clearTimeout(daMandare[z.id]); delete daMandare[z.id]; s.setPointerCapture(m.pointerId);
+          }
+          segui(d.leggi(...posto(m.clientX,m.clientY)));
+        };
+        s.onpointerup = () => {molla(); if(partito) manda()};
+        s.onpointercancel = () => {molla(); if(partito){v = prima; mostra()}};
+      };
+    }else{
+      // solo il pallino ferma la pagina; tutto il resto della manopola scorre come sempre
+      const sopra = (cx, cy) => d.presa(...posto(cx,cy), v);
+      s.addEventListener("touchstart",e=>{if(sopra(e.touches[0].clientX,e.touches[0].clientY)) e.preventDefault()},{passive:false});
+      s.onpointerdown = e => {
+        if(!sopra(e.clientX,e.clientY)) return;
+        e.preventDefault(); dito = true; clearTimeout(daMandare[z.id]); delete daMandare[z.id];
+        s.setPointerCapture(e.pointerId); segui(d.leggi(...posto(e.clientX,e.clientY)));
+        s.onpointermove = m => segui(d.leggi(...posto(m.clientX,m.clientY)));
+        s.onpointerup = s.onpointercancel = () => {molla(); manda()};
+      };
+    }
+  }
   s.setAttribute("role","slider"); s.setAttribute("tabindex","0"); s.setAttribute("aria-label","Temperatura di "+z.nome);
   s.setAttribute("aria-valuemin",5); s.setAttribute("aria-valuemax",30);
   s.onkeydown = e => {
@@ -12525,7 +13009,9 @@ function manopola(z){
     b.oncontextmenu = e => e.preventDefault();
     b.setAttribute("aria-label",nome); tasti.append(b);
   }
+  if(d.centro) tasti.insertBefore(d.centro, tasti.lastChild);
   blocco.append(tasti);
+  if(d.sotto) blocco.append(d.sotto);
   return blocco;
 }
 
@@ -12565,7 +13051,7 @@ function etichettaAttuatore(a){
 }
 
 function cartaCasa(){
-  const t = dati.termostato, casa = t.casa, c = el("div","","zona centrale"+(casa.fiamma?" scalda":""));
+  const t = dati.termostato, casa = t.casa, c = el("div","","zona centrale"+(casa.fiamma?" scalda":"")+classeTermo());
   c.dataset.nome = "Casa"; if(casa.fiamma) c.dataset.fiamma = "1";
   const testa = el("div","","capo");
   testa.append(el("div","Casa","nome"), el("span", casa.riferimento?"Sensore di riferimento: "+casa.riferimento:"Comando centrale","muto"));
@@ -12590,7 +13076,7 @@ function rigaEta(d){
   return el("div","⚠ Non si fa sentire: ultimo dato "+fa(d.eta)+". Controlla pila e distanza.","eta tardi");
 }
 function cartaZona(z){
-  const t = dati.termostato, c = el("div","","zona"+(z.fiamma?" scalda":""));
+  const t = dati.termostato, c = el("div","","zona"+(z.fiamma?" scalda":"")+classeTermo());
   c.dataset.nome = z.nome; if(z.fiamma) c.dataset.fiamma = "1";
   const rotto = z.guasto.length > 0;
   const [scritta, classe] = rotto ? ["Non risponde","ko"] : !z.buono ? ["Sensore in attesa","ko"] : z.gelo ? ["Antigelo in azione","allerta"] : !t.attivo ? ["Non attivo","no"]
@@ -12605,7 +13091,7 @@ function cartaZona(z){
     a.setAttribute("role","alert"); c.append(a);
   }
   c.append(manopola(rotto ? Object.assign({},z,{fiamma:false}) : z), el("div",z.nome_sensore,"muto"));
-  const chip = el("div","","azioni");
+  const chip = el("div","","azioni collegati");
   if(z.attuatori.length) chip.append(...z.attuatori.map(etichettaAttuatore));
   else chip.append(el("span",z.chiama ? "Nessuna valvola: accende solo la caldaia" : "Nessun dispositivo associato: non accende nulla","muto"));
   c.append(chip);
@@ -13424,6 +13910,18 @@ function paginaAspetto(){
     };
     gm.append(b);
   }
+  const ht = el("h2","Stile "); ht.append(el("span","termostato","giallo"));
+  const spiega = el("div","Cambia solo il disegno delle schede: comandi e orari restano gli stessi. Vale per l'app, il telefono e il computer; il monitor resta com'è.","muto"); spiega.style.marginBottom = "12px";
+  const gt = el("div","","temi stili-termo"), inUso = dati_.termo || "attuale";
+  const prova = {id:"prova", nome:"prova", temp:18.4, umidita:48, obiettivo:21, scalda:true, fiamma:true, segue:true, attuatori:[], modo:"programma",
+    giorno:[[0,17],[390,21],[510,18],[1020,21],[1350,17]], storico:[[0,16.8],[360,16.1],[540,19.5],[840,17.8]]};
+  for(const [chiave,nome] of STILI_TERMO){
+    const b = el("button","","tema stile-termo"+(inUso===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", inUso===chiave);
+    const a = el("div","","anteprima-termo"+(chiave==="attuale"?"":" zona st st-"+chiave)); a.setAttribute("aria-hidden","true"); a.append(manopola(prova, chiave));
+    b.append(a, el("span",nome+(inUso===chiave?" · in uso":"")));
+    b.onclick = () => {dati_.termo = chiave; salvaAspetto("termo",chiave); $("#vista").replaceChildren(); disegna()};
+    gt.append(b);
+  }
   const h2 = el("h2","Forma "); h2.append(el("span","schede","giallo"));
   const forme = el("div","","temi"), scelta = stileScheda();
   for(const [chiave,nome] of Object.entries(STILI)){
@@ -13445,7 +13943,7 @@ function paginaAspetto(){
     if(!r.ok){avvisa("Non salvato","Riprova tra poco."); return}
     dati_.colonneMonitor = v; if(dati_.temaPannello) dati_.colonne = v;
   }));
-  $("#vista").append(hs, riquadroScreensaver(), h,g,hm,gm,riga,h2,forme);
+  $("#vista").append(hs, riquadroScreensaver(), h,g,ht,spiega,gt,hm,gm,riga,h2,forme);
   paginaIcone();
   $("#vista").append(riquadroVociMenu());
 }
@@ -15188,7 +15686,9 @@ def sul_monitor(testo, richiesta):
     """Sul monitor alle pagine si aggiungono tastiera a schermo, tasto per tornare indietro e uscita automatica."""
     if da_app(richiesta) and not di_schermo(richiesta):
         return con_tema_monitor(testo).replace("</body></html>", APP_PANNELLO + "</body></html>")
-    return con_tema_monitor(testo).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>") if di_schermo(richiesta) else testo
+    if not di_schermo(richiesta):
+        return testo
+    return stile_di_sempre(con_tema_monitor(testo)).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>")
 
 
 
