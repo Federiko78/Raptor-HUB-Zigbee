@@ -75,19 +75,117 @@ def chiudi_schermo(serve):
 def chiudi_schermo_vecchio():
     """Dopo un aggiornamento chiude lo schermo aperto da una versione vecchia: il servizio lo riapre come si deve."""
     # 0.2.9: browser ingrandito; fino alla 0.2.12: freccia al centro e niente emoji
+    # fino alla 0.2.26: niente scelta dell'uscita video e niente audio
     chiudi_schermo(lambda riga: b"--force-device-scale-factor" in riga
-                   or riga.startswith(b"/usr/bin/cage") and b"--casahub-freccia" not in riga)
+                   or riga.startswith(b"/usr/bin/cage") and (b"--casahub-freccia" not in riga or b"--uscita" not in riga))
 
 
 def riavvia_schermo():
     chiudi_schermo(lambda riga: riga.startswith(b"/usr/bin/cage"))
 
 
-def mouse_scelto(programma):
+def scelte_file(programma):
     try:
-        return json.loads((programma.parent / "schermo.json").read_text(encoding="utf-8")).get("mouse", True) is not False
-    except (OSError, ValueError, AttributeError):
-        return True
+        x = json.loads((programma.parent / "schermo.json").read_text(encoding="utf-8"))
+        return x if isinstance(x, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def mouse_scelto(programma):
+    x = scelte_file(programma)
+    uscita = (x.get("uscite") or {}).get(x.get("uscita", "hdmi")) or {}
+    return uscita.get("mouse", x.get("mouse", True)) is not False
+
+
+# ---- audio: i suoni dei tasti escono dalla presa cuffie della Raspberry o dal monitor HDMI
+SCHEDE_AUDIO = {"jack": "Headphones", "hdmi": "vc4hdmi"}
+
+
+def scheda_audio(quale, elenco="/proc/asound/cards"):
+    """Il nome per il browser della presa scelta; vuoto se la Raspberry non ce l'ha."""
+    try:
+        righe = Path(elenco).read_text(errors="replace")
+    except OSError:
+        return ""
+    trovata = re.search(r"\[\s*(" + SCHEDE_AUDIO.get(quale, "Headphones") + r"[A-Za-z0-9_]*)\s*\]", righe)
+    return f"default:CARD={trovata[1]}" if trovata else ""
+
+
+# ---- uscita video: un monitor alla volta, HDMI oppure DSI
+CONFIG_AVVIO = Path("/boot/firmware/config.txt")
+REGOLE_DSI = Path("/etc/udev/rules.d/90-casahub-dsi.rules")
+OVERLAY_DSI = "vc4-kms-dsi-waveshare-panel-v2"
+CARTELLA_LUCE = Path("/sys/class/backlight")
+TESTO_REGOLE_DSI = (
+    "# Raptor Hub: il tocco del monitor DSI segue il monitor anche quando e girato, e la luminosita si puo regolare\n"
+    'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*Goodix*", ENV{WL_OUTPUT}="DSI-1"\n'
+    'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*ft5x06*", ENV{WL_OUTPUT}="DSI-1"\n'
+    'SUBSYSTEM=="backlight", ACTION=="add", RUN+="/bin/chgrp video /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"\n')
+
+
+def senza_blocco_dsi(testo):
+    return re.sub(r"(?ms)^# inizio Raptor Hub: monitor DSI$.*?^# fine Raptor Hub$\n?", "", testo)
+
+
+def con_blocco_dsi(testo):
+    """config.txt con il monitor DSI Waveshare 10,1 pollici acceso all'avvio."""
+    testo = senza_blocco_dsi(testo)
+    testo += "" if not testo or testo.endswith("\n") else "\n"
+    video = "" if re.search(r"(?m)^dtoverlay=vc4-kms-v3d", testo) else "dtoverlay=vc4-kms-v3d\n"
+    return testo + f"# inizio Raptor Hub: monitor DSI\n[all]\n{video}dtoverlay={OVERLAY_DSI},10_1_inch_a\n# fine Raptor Hub\n"
+
+
+def dsi_preparato():
+    try:
+        testo = CONFIG_AVVIO.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"(?m)^dtoverlay=" + OVERLAY_DSI, testo)) and REGOLE_DSI.exists() and bool(shutil.which("wlr-randr"))
+
+
+def imposta_luce(percento, cartella=None):
+    """La retroilluminazione del monitor DSI. Falso se non c'e o non si puo toccare."""
+    fatto = False
+    for d in (cartella or CARTELLA_LUCE).glob("*"):
+        try:
+            massimo = int((d / "max_brightness").read_text())
+            (d / "brightness").write_text(str(max(1, round(massimo * percento / 100))))
+            fatto = True
+        except (OSError, ValueError):
+            pass
+    return fatto
+
+
+def comandi_uscita(nomi, scelte):
+    """Per wlr-randr: resta acceso un solo monitor, quello scelto (o quello che c'e), girato come serve."""
+    if not nomi:
+        return []
+    voluta = "DSI" if scelte.get("uscita") == "dsi" else "HDMI"
+    tieni = next((n for n in nomi if n.startswith(voluta)), nomi[0])
+    giro = 0
+    if tieni.startswith("DSI"):          # il pannello DSI nasce in verticale
+        dsi = (scelte.get("uscite") or {}).get("dsi") or {}
+        giro = (90 if dsi.get("verso") == "orizzontale" else 0) + (180 if dsi.get("capovolto") else 0)
+    spente = [x for n in nomi if n != tieni for x in ("--output", n, "--off")]
+    return spente + ["--output", tieni, "--on", "--transform", str(giro) if giro else "normal"]
+
+
+def prepara_uscita(programma):
+    """Dentro "cage", prima del browser: accende il monitor scelto, lo gira e ne regola la luce."""
+    scelte = scelte_file(programma)
+    if scelte.get("uscita") == "dsi":
+        imposta_luce(((scelte.get("uscite") or {}).get("dsi") or {}).get("luce", 80))
+    attrezzo = shutil.which("wlr-randr")
+    if not attrezzo:
+        return
+    for _ in range(10):
+        elenco = subprocess.run([attrezzo], capture_output=True, text=True, timeout=20).stdout
+        nomi = [riga.split()[0] for riga in elenco.splitlines() if riga[:1].strip()]
+        if nomi:
+            subprocess.run([attrezzo, *comandi_uscita(nomi, scelte)], timeout=20, check=False)
+            return
+        time.sleep(1)
 
 
 def comando_browser(programma, modello):
@@ -95,13 +193,17 @@ def comando_browser(programma, modello):
     opzioni = ["--ozone-platform=wayland", "--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run",
                "--password-store=basic", "--hide-crash-restore-bubble", "--disable-features=Translate,PasswordLeakDetection", "--disable-pinch", "--overscroll-history-navigation=0",
                "--touch-events=enabled", "--check-for-update-interval=31536000", "--disk-cache-size=1048576",
+               "--autoplay-policy=no-user-gesture-required",
                f"--user-data-dir={Path.home() / '.casahub-schermo'}"]
+    scheda = scheda_audio(scelte_file(programma).get("audio", "jack"))
+    if scheda:
+        opzioni.append(f"--alsa-output-device={scheda}")
     if re.search(r"Pi (Zero|2|3)", modello):          # la scheda grafica delle Raspberry piccole non regge Chromium
         opzioni.append("--disable-gpu")
     browser = shutil.which("chromium") or shutil.which("chromium-browser") or "/usr/bin/chromium"
     # con il mouse abilitato il browser usa la freccia di sistema; disabilitato, eredita anche lui quella trasparente
     freccia = ["/usr/bin/env", "-u", "XCURSOR_PATH", "-u", "XCURSOR_THEME"] if mouse_scelto(programma) else []
-    return ["/usr/bin/cage", "-s", "--", *freccia, browser, *opzioni, "--casahub-freccia", "http://127.0.0.1:60000/schermo"]
+    return ["/usr/bin/cage", "-s", "--", "/usr/bin/python3", str(programma), "--uscita", *freccia, browser, *opzioni, "--casahub-freccia", "http://127.0.0.1:60000/schermo"]
 
 
 # Raspberry Pi OS Lite non ha il font delle emoji: sul monitor si vedrebbero dei quadratini.
@@ -485,7 +587,7 @@ def esegui_schermo():
         nato = programma.stat().st_mtime               # servizio della 0.2.8: lo si dice sul monitor
         try:
             os.write(0, ("\033[2J\033[H\n  Raptor Hub ha una nuova grafica per lo schermo.\n\n  Rifai il comando di installazione:\n"
-                         "  lo trovi nel pannello, in Impostazioni > Schermo HDMI.\n").encode())
+                         "  lo trovi nel pannello, in Impostazioni > Uscita video.\n").encode())
         except OSError:
             pass
         while programma.stat().st_mtime == nato:
@@ -521,7 +623,7 @@ Conflicts=getty@tty1.service
 Type=simple
 User={utente}
 PAMName=casahub-schermo
-SupplementaryGroups=video render input
+SupplementaryGroups=video render input audio
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
@@ -554,12 +656,32 @@ def accendi_al_primo_uso(programma):
     os.chown(scelte, proprietario.st_uid, proprietario.st_gid)     # poi lo riscrive Raptor Hub, che non e root
 
 
-def installa_schermo(togli=False):
+def uscita_scelta(programma, quale):
+    """Dopo l'installazione col monitor DSI (o senza piu): quella diventa l'uscita in uso."""
+    scelte = programma.parent / "schermo.json"
+    x = scelte_file(programma)
+    x.update(uscita=quale, attivo=True)
+    scelte.write_text(json.dumps(x), encoding="utf-8")
+    proprietario = programma.stat()
+    os.chown(scelte, proprietario.st_uid, proprietario.st_gid)
+
+
+def installa_schermo(togli=False, dsi=False, senza_dsi=False):
     """Una volta sola, con sudo: mette il browser e il servizio dello schermo."""
     import pwd
     if os.geteuid() != 0:
         raise SystemExit("Scrivi il comando con sudo davanti.")
     esegui = lambda *c, **k: subprocess.run(c, check=k.get("check", True))
+    programma = Path(__file__).resolve()
+    if dsi:
+        if not (CONFIG_AVVIO.parent / "overlays" / (OVERLAY_DSI + ".dtbo")).exists():
+            raise SystemExit("Nel sistema manca il file per questo monitor: scrivi  sudo apt update && sudo apt full-upgrade -y  poi riavvia e riprova.")
+    if togli or senza_dsi:
+        if CONFIG_AVVIO.exists():
+            prima = CONFIG_AVVIO.read_text(encoding="utf-8", errors="surrogateescape")
+            if senza_blocco_dsi(prima) != prima:
+                CONFIG_AVVIO.write_text(senza_blocco_dsi(prima), encoding="utf-8", errors="surrogateescape")
+        REGOLE_DSI.unlink(missing_ok=True)
     if togli:
         esegui("systemctl", "disable", "--now", "casahub-schermo", check=False)
         for f in (SERVIZIO_SCHERMO, PAM_SCHERMO, REGOLE_BROWSER):
@@ -568,30 +690,48 @@ def installa_schermo(togli=False):
         esegui("systemctl", "enable", "--now", "getty@tty1", check=False)
         print("Schermo tolto: sul monitor è tornata la finestra di accesso di Linux.")
         return
-    programma = Path(__file__).resolve()
     utente = pwd.getpwuid(programma.stat().st_uid).pw_name
     print("Installo il browser per lo schermo: serve internet e ci vogliono diversi minuti.", flush=True)
     esegui("apt-get", "update", check=False)
-    esegui("apt-get", "install", "-y", "cage", "chromium", "fonts-dejavu-core")
+    esegui("apt-get", "install", "-y", "cage", "chromium", "fonts-dejavu-core", "wlr-randr")
     PAM_SCHERMO.write_text("auth required pam_unix.so nullok\naccount required pam_unix.so\n"
                            "session required pam_unix.so\nsession required pam_systemd.so\n", encoding="utf-8")
     REGOLE_BROWSER.parent.mkdir(parents=True, exist_ok=True)
     REGOLE_BROWSER.write_text('{"TranslateEnabled": false, "PasswordManagerEnabled": false}\n', encoding="utf-8")
     SERVIZIO_SCHERMO.write_text(unita_schermo(utente, programma), encoding="utf-8")
     accendi_al_primo_uso(programma)
+    if dsi:
+        copia = CONFIG_AVVIO.with_name("config.txt.casahub")
+        prima = CONFIG_AVVIO.read_text(encoding="utf-8", errors="surrogateescape")
+        if not copia.exists():
+            copia.write_text(prima, encoding="utf-8", errors="surrogateescape")
+        CONFIG_AVVIO.write_text(con_blocco_dsi(prima), encoding="utf-8", errors="surrogateescape")
+        REGOLE_DSI.write_text(TESTO_REGOLE_DSI, encoding="utf-8")
+        esegui("udevadm", "control", "--reload", check=False)
+    if dsi or senza_dsi:
+        uscita_scelta(programma, "dsi" if dsi else "hdmi")
     esegui("systemctl", "daemon-reload")
     esegui("systemctl", "disable", "--now", "getty@tty1", check=False)
     esegui("systemctl", "enable", "casahub-schermo")
     esegui("systemctl", "restart", "casahub-schermo")
-    print("Fatto: entro un minuto il monitor si accende. Le scelte sono in Impostazioni > Schermo HDMI.")
+    if dsi or senza_dsi:
+        print("Fatto. Ora riavvia la Raspberry con:  sudo reboot  . Le scelte sono in Impostazioni > Uscita video.")
+    else:
+        print("Fatto: entro un minuto il monitor si accende. Le scelte sono in Impostazioni > Uscita video.")
 
 
 if __name__ == "__main__" and len(sys.argv) > 1:
     if sys.argv[1] == "--schermo":
         esegui_schermo()
         sys.exit(0)
+    if sys.argv[1] == "--uscita" and len(sys.argv) > 2:          # --uscita comando del browser...
+        try:
+            prepara_uscita(Path(__file__).resolve())
+        except (OSError, subprocess.SubprocessError, ValueError) as errore:
+            print("Schermo: uscita video non impostata:", errore, flush=True)
+        os.execv(sys.argv[2], sys.argv[2:])
     if sys.argv[1] in ("--installa-schermo", "--togli-schermo"):
-        installa_schermo(togli=sys.argv[1] == "--togli-schermo")
+        installa_schermo(togli=sys.argv[1] == "--togli-schermo", dsi="--dsi" in sys.argv, senza_dsi="--senza-dsi" in sys.argv)
         sys.exit(0)
 
 import tinytuya
@@ -601,10 +741,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.26"
+VERSIONE = "0.2.27"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.27", [("nuovo", "Monitor DSI: supportato il Waveshare 10,1 pollici, in verticale o in orizzontale, anche capovolto, con la luminosità"),
+                ("nuovo", "Monitor: oltre a Termostato, Allarme ed Energia ci sono le schede Luci e Prese; l'ordine di partenza è Termostato, Allarme, Energia, Luci, Prese"),
+                ("nuovo", "Suoni dei tasti sul monitor: dieci click fra cui scegliere, con volume e uscita, in Impostazioni > Audio"),
+                ("nuovo", "Lo scorrimento col dito fra le schede si può scegliere: animato, senza animazione (ora di serie) o spento"),
+                ("migliorato", "La pagina Schermo HDMI diventa Uscita video, con le schede HDMI e DSI"),
+                ("migliorato", "In verticale lo screensaver mette le stanze due per riga"),
+                ("corretto", "Sul monitor con il tema scuro, nelle schede gialle la scritta Acceso ora si legge")]),
     ("0.2.26", [("nuovo", "Zigbee: dai sensori di temperatura e umidità che la misurano, come l'Aqara WSDCGQ11LM, si legge anche la pressione"),
                 ("corretto", "Sui sensori Aqara e Xiaomi non compare più «Aggiorna almeno ogni», un'impostazione che non accettano")]),
     ("0.2.25", [("nuovo", "Screensaver \"Orologio e termostati\": sulla stanza accesa dal monitor scorre il tempo che rimane, in minuti e secondi"),
@@ -4632,6 +4779,7 @@ VOCI_REGISTRO = {
     "/api/screensaver": ("impostazioni", "Screensaver modificato"),
     "/api/schermo/tema": ("impostazioni", "Tema del monitor cambiato"),
     "/api/schermo/colonne": ("impostazioni", "Stanze per riga sul monitor cambiate"),
+    "/api/audio": ("impostazioni", "Suoni dei tasti cambiati"),
     "/api/nome": ("impostazioni", "Nome del pannello cambiato"), "/api/password": ("impostazioni", "Password cambiata"),
     "/api/configura": ("impostazioni", "Credenziali Tuya salvate"), "/api/telegram": ("impostazioni", "Telegram modificato"), "/api/ntfy": ("impostazioni", "Allarme che suona modificato"),
     "/api/email": ("impostazioni", "Email modificata"),
@@ -4748,11 +4896,11 @@ def da_dentro(richiesta):
 
 
 SCHERMO_LEGGE = ("/schermo", "/api/schermo", "/api/stato", "/api/allarme", "/api/energia")
-SCHERMO_COMANDA = re.compile(r"/api/allarme/(inserisci|disinserisci|escludi)|/api/termostato/(generale|casa|copia|zona/[^/]+(/orari)?)|/api/schermo/(grafico|tocco)")
+SCHERMO_COMANDA = re.compile(r"/api/allarme/(inserisci|disinserisci|escludi)|/api/termostato/(generale|casa|copia|zona/[^/]+(/orari)?)|/api/schermo/(grafico|tocco)|/api/comando|/api/dispositivi/[^/]+/impostazioni")
 
 
 def permesso_allo_schermo(metodo, percorso):
-    """Il monitor non ha password: puo solo guardare queste pagine e usare allarme e termostato."""
+    """Il monitor non ha password: puo solo guardare queste pagine, usare allarme e termostato e accendere luci e prese."""
     if metodo == "GET":
         return percorso in SCHERMO_LEGGE or percorso.startswith("/api/foto/")
     return metodo == "POST" and bool(SCHERMO_COMANDA.fullmatch(percorso))
@@ -4760,6 +4908,13 @@ def permesso_allo_schermo(metodo, percorso):
 
 def dallo_schermo(richiesta):
     return richiesta is not None and getattr(richiesta.state, "schermo", False)
+
+
+def comandabile_dal_monitor(ident):
+    """Senza password, dal monitor si toccano solo le luci e le prese, e solo se il monitor ne mostra la scheda."""
+    scheda = {"luce": "luci", "presa": "prese"}.get(leggi_json(FILE_GENERI, {}).get(ident))
+    if scheda not in conf_schermo()["sezioni"]:
+        raise HTTPException(403, "Si comanda da telefono o computer")
 
 
 @app.middleware("http")
@@ -4804,7 +4959,7 @@ def aspetto():
 
 # "aspetto" non si puo nascondere: e li che si riaccendono le altre voci
 VOCI_NASCONDIBILI = ("casa", "sensori", "luci", "prese", "fancoil", "valvole", "energia", "scenari", "automazioni", "termostato", "allarme",
-                     "gateway", "z2m", "impostazioni", "rete", "vpn", "dataora", "notifiche", "schermo", "sistema", "registro",
+                     "gateway", "z2m", "impostazioni", "rete", "vpn", "dataora", "notifiche", "schermo", "audio", "sistema", "registro",
                      "manutenzione")
 
 
@@ -6943,13 +7098,21 @@ def api_esito_rete(comando: str, x_casa: str = Header(default="")):
     return {"ok": True}
 
 
-# ---------------------------------------------------------------- schermo HDMI touch: pagina, permessi, impostazioni
+# ---------------------------------------------------------------- monitor touch: pagina, permessi, impostazioni
 
 FILE_SCHERMO = CARTELLA / "schermo.json"
-SCHERMO_BASE = {"attivo": False, "sezioni": ["termostato", "energia", "allarme"], "ordine": ["termostato", "energia", "allarme"], "fermo": "orologio", "secondi": 60,
+PAGINE_MONITOR = ("termostato", "allarme", "energia", "luci", "prese")
+SCORRIMENTI = ("animato", "subito", "spento")
+PER_USCITA = ("sezioni", "ordine", "grandezza", "mouse", "scorri")      # queste si scelgono per HDMI e per DSI
+USCITE_BASE = {
+    "hdmi": {"sezioni": ["termostato", "allarme", "energia"], "ordine": list(PAGINE_MONITOR), "grandezza": "auto", "mouse": True, "scorri": "subito"},
+    "dsi": {"sezioni": list(PAGINE_MONITOR), "ordine": list(PAGINE_MONITOR), "grandezza": "auto", "mouse": True, "scorri": "subito",
+            "verso": "verticale", "capovolto": False, "luce": 80}}
+SCHERMO_BASE = {"attivo": False, "sezioni": ["termostato", "allarme", "energia"], "ordine": list(PAGINE_MONITOR), "fermo": "orologio", "secondi": 60,
                 "grandezza": "auto", "mouse": True, "senza_pin": False, "notte": False, "dalle": "23:00", "alle": "07:00",
                 "saver": "orologio", "sensori": [], "nomi": {}, "foto_ogni": 30, "foto_ora": True, "foto_temp": False,
                 "tema": "", "grafico": "", "colonne": "4",
+                "uscita": "hdmi", "uscite": {}, "scorri": "subito", "suono": True, "click": 1, "volume": 70, "audio": "jack",
                 "stanze": None, "tocco": {}}      # stanze None = tutte, fino al massimo; "" = come il pannello, finche non se ne sceglie uno per il monitor
 SCREENSAVER = ("nero", "orologio", "temperature", "foto", "termostati")
 STANZE_SALVASCHERMO = 6
@@ -6967,7 +7130,25 @@ def conf_schermo():
     if not salvate.get("orologio"):                 # scelte della 0.2.9: si parte con l'orologio e la grandezza automatica
         salvate.pop("fermo", None)
         salvate.pop("grandezza", None)
-    return {k: salvate.get(k, v) for k, v in SCHERMO_BASE.items()}
+    conf = {k: salvate.get(k, v) for k, v in SCHERMO_BASE.items()}
+    uscite = {nome: dict(base, **((salvate.get("uscite") or {}).get(nome) or {})) for nome, base in USCITE_BASE.items()}
+    if not salvate.get("uscite"):          # fino alla 0.2.26 c'era solo l'HDMI: cio che si era scelto resta li, nel nuovo ordine
+        uscite["hdmi"].update({k: salvate[k] for k in ("sezioni", "grandezza", "mouse") if k in salvate})
+    for u in uscite.values():
+        u["ordine"] = [p for p in dict.fromkeys(u["ordine"]) if p in PAGINE_MONITOR]
+        u["ordine"] += [p for p in PAGINE_MONITOR if p not in u["ordine"]]
+        u["sezioni"] = [p for p in u["ordine"] if p in u["sezioni"]] or u["ordine"][:1]
+    conf["uscite"] = uscite
+    if conf["uscita"] not in uscite:
+        conf["uscita"] = "hdmi"
+    conf.update({k: uscite[conf["uscita"]][k] for k in PER_USCITA})      # in cima: quelle dell'uscita in uso
+    return conf
+
+
+def avvio_schermo(conf):
+    """Cio che si decide solo quando lo schermo parte: se cambia, va riavviato."""
+    dsi = conf["uscite"]["dsi"]
+    return (conf["uscita"], conf["mouse"], (dsi["verso"], dsi["capovolto"]) if conf["uscita"] == "dsi" else None, conf["audio"])
 
 
 def di_notte(conf, adesso):
@@ -7305,13 +7486,24 @@ def monitor_collegato():
     return any(x.strip() == "connected" for x in stati_prese) if stati_prese else None
 
 
-def touch_collegato(cartella="/sys/class/input"):
-    """Un dispositivo che si tocca direttamente sullo schermo (proprieta "direct" di Linux, o "touch" nel nome)."""
-    if any("touch" in file_sistema(str(f)).lower() for f in Path(cartella).glob("event*/device/name")):
-        return True
-    for f in Path(cartella).glob("event*/device/properties"):
+def monitor_dsi():
+    return any(file_sistema(str(p)).strip() == "connected" for p in Path("/sys/class/drm").glob("*DSI*/status"))
+
+
+NOMI_TOCCO_DSI = ("goodix", "ft5x06")          # i circuiti del tocco dei monitor DSI
+
+
+def touch_collegato(cartella="/sys/class/input", dsi=False):
+    """Un dispositivo che si tocca direttamente sullo schermo (proprieta "direct" di Linux, o "touch" nel nome).
+    Quello del monitor DSI si conta a parte da quelli USB dei monitor HDMI."""
+    for d in Path(cartella).glob("event*/device"):
+        nome = file_sistema(str(d / "name")).lower()
+        if any(x in nome for x in NOMI_TOCCO_DSI) != dsi:
+            continue
+        if dsi or "touch" in nome:
+            return True
         try:
-            if int(file_sistema(str(f)).split()[-1], 16) & 2:
+            if int(file_sistema(str(d / "properties")).split()[-1], 16) & 2:
                 return True
         except (ValueError, IndexError):
             pass
@@ -7327,7 +7519,9 @@ def api_schermo_impostazioni():
             "installato": SERVIZIO_SCHERMO.exists(), "aggiornato": servizio_aggiornato(), "vivo": vivo,
             "toccato": bool(schermo_visto.get("tocco")),
             "risoluzione": f"{schermo_visto['l']}×{schermo_visto['a']}" if vivo else "",
-            "comando": f"sudo python3 {shlex.quote(str(PROGRAMMA))} --installa-schermo"}
+            "comando": f"sudo python3 {shlex.quote(str(PROGRAMMA))} --installa-schermo",
+            "dsi": {"monitor": monitor_dsi(), "touch": touch_collegato(dsi=True), "preparato": dsi_preparato(),
+                    "comando": f"sudo python3 {shlex.quote(str(PROGRAMMA))} --installa-schermo --dsi"}}
 
 
 class ConfSchermo(BaseModel):
@@ -7342,6 +7536,39 @@ class ConfSchermo(BaseModel):
     notte: bool | None = None
     dalle: str | None = None
     alle: str | None = None
+    uscita: str = ""                   # "hdmi" o "dsi": di quale sono le scelte; vuoto = quella in uso
+    scorri: str | None = None
+    verso: str | None = None           # solo per il DSI
+    capovolto: bool | None = None
+    luce: int | None = None
+
+
+class ConfAudio(BaseModel):
+    suono: bool
+    click: int
+    volume: int
+    audio: str
+
+
+@app.get("/api/audio")
+def api_audio():
+    conf = conf_schermo()
+    return {**{k: conf[k] for k in ("suono", "click", "volume", "audio")},
+            "jack": bool(scheda_audio("jack")), "hdmi": bool(scheda_audio("hdmi")), "installato": SERVIZIO_SCHERMO.exists()}
+
+
+@app.post("/api/audio")
+def api_salva_audio(x: ConfAudio, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    if not 1 <= x.click <= 10 or not 0 <= x.volume <= 100 or x.audio not in SCHEDE_AUDIO:
+        raise HTTPException(400, "scelta non valida")
+    with blocco:
+        prima = conf_schermo()
+        FILE_SCHERMO.write_text(json.dumps(dict(prima, orologio=True, suono=x.suono, click=x.click, volume=x.volume,
+                                                audio=x.audio)), encoding="utf-8")
+    if x.audio != prima["audio"]:          # la presa si decide all'avvio dello schermo
+        threading.Timer(2, riavvia_schermo).start()
+    return {"ok": True, "riavvio": x.audio != prima["audio"]}
 
 
 class TemaMonitor(BaseModel):
@@ -7402,9 +7629,12 @@ def api_schermo_senza_pin(x: SenzaPin, x_casa: str = Header(default="")):
 def api_salva_schermo(c: ConfSchermo, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
     prima = conf_schermo()
-    tutte = SCHERMO_BASE["sezioni"]
-    ordine = [s for s in dict.fromkeys(prima["ordine"] if c.ordine is None else c.ordine) if s in tutte]
-    ordine += [s for s in tutte if s not in ordine]
+    quale = c.uscita or prima["uscita"]
+    if quale not in USCITE_BASE:
+        raise HTTPException(400, "scelta non valida")
+    u = dict(prima["uscite"][quale])
+    ordine = [s for s in dict.fromkeys(u["ordine"] if c.ordine is None else c.ordine) if s in PAGINE_MONITOR]
+    ordine += [s for s in PAGINE_MONITOR if s not in ordine]
     sezioni = [s for s in ordine if s in c.sezioni]
     for voce in ("fermo", "secondi", "notte", "dalle", "alle"):
         if getattr(c, voce) is None:
@@ -7415,13 +7645,32 @@ def api_salva_schermo(c: ConfSchermo, x_casa: str = Header(default="")):
         raise HTTPException(400, "Scegli almeno una cosa da mostrare")
     if not all(re.fullmatch("([01][0-9]|2[0-3]):[0-5][0-9]", x) for x in (c.dalle, c.alle)):
         raise HTTPException(400, "controlla gli orari")
-    FILE_SCHERMO.write_text(json.dumps(dict(prima, orologio=True, attivo=c.attivo, sezioni=sezioni, ordine=ordine, fermo=c.fermo,
-                                            secondi=min(900, max(10, c.secondi)), grandezza=c.grandezza, mouse=c.mouse,
-                                            senza_pin=prima["senza_pin"] if c.senza_pin is None else c.senza_pin,
-                                            notte=c.notte, dalle=c.dalle, alle=c.alle)), encoding="utf-8")
-    if c.mouse != prima["mouse"]:          # la freccia si decide all'avvio dello schermo; prima si risponde a chi ha salvato
+    u.update(sezioni=sezioni, ordine=ordine, grandezza=c.grandezza, mouse=c.mouse)
+    if c.scorri is not None:
+        if c.scorri not in SCORRIMENTI:
+            raise HTTPException(400, "scelta non valida")
+        u["scorri"] = c.scorri
+    if quale == "dsi":
+        if c.verso not in (None, "verticale", "orizzontale") or c.luce is not None and not 10 <= c.luce <= 100:
+            raise HTTPException(400, "scelta non valida")
+        u.update({k: v for k, v in (("verso", c.verso), ("capovolto", c.capovolto), ("luce", c.luce)) if v is not None})
+    uscite = dict(prima["uscite"], **{quale: u})
+    if c.attivo:                       # si usa un monitor alla volta
+        uscita, attivo = quale, True
+    elif quale == prima["uscita"]:
+        uscita, attivo = quale, False
+    else:
+        uscita, attivo = prima["uscita"], prima["attivo"]
+    nuovo = dict(prima, orologio=True, attivo=attivo, uscita=uscita, uscite=uscite, fermo=c.fermo,
+                 secondi=min(900, max(10, c.secondi)), senza_pin=prima["senza_pin"] if c.senza_pin is None else c.senza_pin,
+                 notte=c.notte, dalle=c.dalle, alle=c.alle, **{k: uscite[uscita][k] for k in PER_USCITA})
+    FILE_SCHERMO.write_text(json.dumps(nuovo), encoding="utf-8")
+    if uscita == "dsi":
+        imposta_luce(uscite["dsi"]["luce"])
+    riavvio = avvio_schermo(nuovo) != avvio_schermo(prima)
+    if riavvio:                        # prima si risponde a chi ha salvato
         threading.Timer(2, riavvia_schermo).start()
-    return {"ok": True, "riavvio": c.mouse != prima["mouse"]}
+    return {"ok": True, "riavvio": riavvio}
 
 
 # il carattere del tema scuro del monitor: Manrope (c) 2018 The Manrope Project Authors, licenza SIL Open Font License 1.1
@@ -7692,6 +7941,61 @@ WP7oEeL/AQA=
 """.replace("\n", "")
 
 # quello che si vede e si tocca solo sul monitor (si aggiunge in coda alla pagina del pannello)
+# ---------------------------------------------------------------- suoni dei tasti: dieci click disegnati dal browser, senza file
+CLICK_JS = r"""
+window.raptorClick = window.raptorClick || (()=>{
+  const tono = (c,out,t,o) => {
+    const s = c.createOscillator(), g = c.createGain();
+    s.type = o.forma || "sine";
+    s.frequency.setValueAtTime(o.f, t);
+    if(o.fine) s.frequency.exponentialRampToValueAtTime(o.fine, t+o.durata);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(o.v, t+(o.attacco||0.002));
+    g.gain.exponentialRampToValueAtTime(0.0001, t+o.durata);
+    s.connect(g).connect(out); s.start(t); s.stop(t+o.durata+0.01);
+  };
+  const fruscio = (c,out,t,o) => {
+    const n = Math.ceil(c.sampleRate*o.durata), b = c.createBuffer(1,n,c.sampleRate), d = b.getChannelData(0);
+    let seme = 7;
+    for(let i=0;i<n;i++){seme = (seme*16807)%2147483647; d[i] = (seme/1073741824-1)*Math.pow(1-i/n,3)}
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = b; f.type = o.filtro; f.frequency.value = o.f; f.Q.value = o.q||1; g.gain.value = o.v;
+    s.connect(f).connect(g).connect(out); s.start(t);
+  };
+  const SUONI = [
+    ["Tic secco", (c,o,t)=>fruscio(c,o,t,{durata:.018, filtro:"highpass", f:2500, v:.85})],
+    ["Toc di legno", (c,o,t)=>{tono(c,o,t,{f:820, fine:520, durata:.06, v:.7, forma:"triangle"}); fruscio(c,o,t,{durata:.012, filtro:"bandpass", f:1600, v:.6})}],
+    ["Goccia", (c,o,t)=>tono(c,o,t,{f:520, fine:1350, durata:.09, v:.55, attacco:.006})],
+    ["Morbido", (c,o,t)=>tono(c,o,t,{f:430, fine:300, durata:.08, v:.7, attacco:.008})],
+    ["Tastiera", (c,o,t)=>{fruscio(c,o,t,{durata:.025, filtro:"bandpass", f:3200, q:1.5, v:1.3}); fruscio(c,o,t+.045,{durata:.02, filtro:"bandpass", f:1900, q:1.5, v:.7})}],
+    ["Bip corto", (c,o,t)=>tono(c,o,t,{f:1500, durata:.055, v:.28, forma:"square"})],
+    ["Cristallo", (c,o,t)=>{tono(c,o,t,{f:2093, durata:.16, v:.35}); tono(c,o,t,{f:3136, durata:.11, v:.2})}],
+    ["Pop", (c,o,t)=>tono(c,o,t,{f:240, fine:760, durata:.05, v:.8})],
+    ["Doppio tic", (c,o,t)=>{tono(c,o,t,{f:1800, durata:.02, v:.4, forma:"triangle"}); tono(c,o,t+.055,{f:2400, durata:.02, v:.4, forma:"triangle"})}],
+    ["Colpetto basso", (c,o,t)=>{tono(c,o,t,{f:170, fine:90, durata:.07, v:.9}); fruscio(c,o,t,{durata:.01, filtro:"lowpass", f:900, v:.8})}]
+  ];
+  let ctx = null;
+  const suona = (n, volume) => {          // n da 1 a 10, volume da 0 a 100
+    try{
+      ctx = ctx || new AudioContext({latencyHint:"interactive"});
+      if(ctx.state==="suspended") ctx.resume();
+      const g = ctx.createGain(); g.gain.value = volume/100; g.connect(ctx.destination);
+      SUONI[n-1][1](ctx, g, ctx.currentTime+0.005);
+      api.suonati++;
+    }catch(e){}
+  };
+  const api = {nomi: SUONI.map(x=>x[0]), suona, suonati: 0,
+    TASTI: "button,a[href],label,select,input[type=checkbox],input[type=radio],input[type=range],[role=button],[role=switch],[role=slider]"};
+  // sul monitor suona ogni tocco su un tasto; "scelta" dice se e con che click
+  api.ascolta = scelta => addEventListener("pointerdown", e=>{
+    const c = scelta();
+    if(c && c.suono && e.target instanceof Element && e.target.closest(api.TASTI)) suona(c.click, c.volume);
+  }, {capture:true, passive:true});
+  return api;
+})();
+"""
+
+
 SCHERMO_EXTRA = r"""<style>
  /* sul monitor si scorre con il dito: nessuna barra di scorrimento, neppure sopra il salvaschermo */
  html[data-tocco],html[data-tocco] *{scrollbar-width:none}
@@ -7722,6 +8026,10 @@ SCHERMO_EXTRA = r"""<style>
  #barra-tocco{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;padding:10px 14px;background:var(--card);border-top:1px solid var(--linea);z-index:20}
  #barra-tocco button{flex:1;display:flex;align-items:center;justify-content:center;gap:10px;min-height:68px;border-radius:14px;border:2px solid var(--linea);background:var(--fondo);color:var(--testo);font:800 19px Inter,"Segoe UI",system-ui,sans-serif}
  #barra-tocco button.att{border-color:var(--accento);color:var(--accento)}
+ #barra-tocco.tante{gap:6px;padding-left:8px;padding-right:8px} #barra-tocco.tante button{gap:7px;font-size:17px;min-width:0;padding:0 4px}
+ /* luci e prese: si accendono e si regolano, il resto si fa da telefono o computer */
+ html[data-tocco] #vista .maniglia,html[data-tocco] #vista .comandi-scheda,html[data-tocco][data-scheda="luci"] #vista>.azioni,html[data-tocco][data-scheda="prese"] #vista>.azioni{display:none!important}
+ html[data-tocco][data-tema="scuro"] .c.acceso .stato-d.si{background:#17150e;color:#7ff0bd}
  #riposo{position:fixed;inset:0;z-index:90;background:#0b0d10;color:#8e949d;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:Inter,"Segoe UI",system-ui,sans-serif}
  #riposo div{display:flex;flex-direction:column;align-items:center} #riposo b{font-weight:300;line-height:1;font-variant-numeric:tabular-nums;color:#a3a9b2} #riposo span{text-transform:capitalize;letter-spacing:1px}
  #riposo.nero{background:#000}
@@ -7853,10 +8161,21 @@ SCHERMO_EXTRA = r"""<style>
  html.basso .al-tasti{margin-top:8px} html.basso .al-giro{width:66px;height:66px}
  html.medio .frecce{gap:48px} html.medio .frecce .btn{width:70px;height:70px;min-width:70px}
  html[data-tocco].bassissimo .manopola{max-width:200px} html.bassissimo dialog.tastierino h3{display:none} html.bassissimo dialog.tastierino .btn{min-height:52px}
+ /* monitor in verticale: termometri a due colonne, e nello screensaver l'ora in alto e le stanze due per riga.
+    Qui --u e un punto del disegno su 800x1280 */
+ html[data-tocco].verticale #zone.tante>.zona,html[data-tocco][data-colonne].verticale #zone.tante>.zona{flex:0 0 calc((100% - 16px)/2);min-width:0}
+ html.verticale #riposo.casa .zona-ora{bottom:calc(var(--u)*(var(--righe,3)*233 + 60))}
+ html.verticale #riposo .stanze{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:calc(var(--u)*215);gap:calc(var(--u)*18) calc(var(--u)*26);left:calc(var(--u)*36);right:calc(var(--u)*36);bottom:calc(var(--u)*36);height:auto}
+ html.verticale #riposo .stanze[hidden]{display:none}
+ html.verticale #riposo .stanze button{padding-top:calc(var(--u)*16);gap:calc(var(--u)*3);border-top-width:calc(var(--u)*5)}
+ html.verticale #riposo .stanze .nome{font-size:calc(var(--u)*28)} html.verticale #riposo .stanze .gradi{font-size:calc(var(--u)*76)}
+ html.verticale #riposo .stanze .um{font-size:calc(var(--u)*22)} html.verticale #riposo .stanze .resta{font-size:calc(var(--u)*32)}
+ html.verticale #riposo .stanze svg{width:calc(var(--u)*24);height:calc(var(--u)*30)}
+ html.verticale #riposo .detto{bottom:calc(var(--u)*(var(--righe,3)*233 + 40));white-space:normal;text-align:center}
 </style>
 <script>
 (()=>{
-  const NOMI = {termostato:"Termostato", energia:"Energia", allarme:"Allarme"};
+  const NOMI = {termostato:"Termostato", allarme:"Allarme", energia:"Energia", luci:"Luci", prese:"Prese"};
   const barra = el("div"); barra.id = "barra-tocco";
   const buio = el("div"); buio.id = "buio"; buio.hidden = true;
   const riposo = el("div"), ore = el("b"), giorno = el("span"); riposo.id = "riposo"; riposo.hidden = true;
@@ -7949,13 +8268,15 @@ SCHERMO_EXTRA = r"""<style>
     // le misure dipendono solo dallo schermo e da quanti sensori hai scelto, mai dai valori del momento
     const quanti = mostraGradi ? gradi.length : 0;
     riposo.classList.toggle("con-gradi", quanti>0); riposo.classList.toggle("tanti", quanti>8);
-    let lato = Math.min(innerWidth*.22, innerHeight*.4)/scala;
+    const inPiedi = innerHeight>innerWidth;
+    let lato = (inPiedi ? Math.min(innerWidth*.3, innerHeight*.25) : Math.min(innerWidth*.22, innerHeight*.4))/scala;
     if(conFoto) lato *= .42; else if(quanti) lato *= .7;
     ore.style.fontSize = lato+"px"; giorno.style.fontSize = lato*.19+"px"; giorno.style.marginTop = lato*.12+"px";
     if(conStanze){
-      const u = Math.min(innerWidth/1920, innerHeight/1080)/scala;
+      const u = (inPiedi ? Math.min(innerWidth/800, innerHeight/1280) : Math.min(innerWidth/1920, innerHeight/1080))/scala;
       riposo.style.setProperty("--u", u+"px");
-      ore.style.fontSize = (ora.length>5 ? 390 : 540)*u+"px"; giorno.style.fontSize = 56*u+"px"; giorno.style.marginTop = 14*u+"px";
+      riposo.style.setProperty("--righe", Math.ceil(stanze.length/2));
+      ore.style.fontSize = (inPiedi ? (ora.length>5 ? 200 : 285) : (ora.length>5 ? 390 : 540))*u+"px"; giorno.style.fontSize = (inPiedi ? 40 : 56)*u+"px"; giorno.style.marginTop = 14*u+"px";
       disegnaStanze();
     }
     const chiave = JSON.stringify(gradi.map(x=>[x.nome,x.sotto]));
@@ -7982,18 +8303,20 @@ SCHERMO_EXTRA = r"""<style>
     radice.classList.toggle("basso", alto<=760);
     radice.classList.toggle("medio", alto>=680 && alto<=760);
     radice.classList.toggle("bassissimo", alto<=520);
+    radice.classList.toggle("verticale", innerHeight>innerWidth);
   };
   addEventListener("resize", ()=>misura());
   let conf = null, versione = null, ultimoTocco = Date.now(), ultimoGiro = Date.now(), sveglio = 0, urgente = false, ricaricato = new Date().getDate();
   const icone = {termostato:()=>{const s = el("span"); s.innerHTML = TERMOMETRO; return s}, energia:()=>{const s = el("span"); s.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>'; return s},
-    allarme:()=>disegnoAllarme("chiuso",28)};
+    allarme:()=>disegnoAllarme("chiuso",28),
+    luci:()=>{const s = el("span"); s.innerHTML = LAMPADINA; return s}, prese:()=>{const s = el("span"); s.innerHTML = POWER; return s}};
   // di ogni scheda si tiene l'immagine di come appariva: e quella che entra di fianco mentre si trascina
   const vista = $("#vista"), fotografie = {};
   const fotografa = () => {
-    if(conf && conf.sezioni.includes(pagina) && vista.childElementCount) fotografie[pagina] = vista.cloneNode(true);
+    if(conf && conf.scorri==="animato" && conf.sezioni.includes(pagina) && vista.childElementCount) fotografie[pagina] = vista.cloneNode(true);
   };
   const mostra = p => {
-    if(pagina!==p){fotografa(); vaiA(p); scrollTo(0,0)}
+    if(pagina!==p){fotografa(); document.documentElement.dataset.scheda = p; vaiA(p); scrollTo(0,0)}
     for(const b of barra.children) b.classList.toggle("att", b.dataset.s===p);
   };
   const disegnaBarra = () => {
@@ -8003,6 +8326,7 @@ SCHERMO_EXTRA = r"""<style>
       const b = el("button"); b.type = "button"; b.dataset.s = s; b.append(icone[s](), el("span",NOMI[s])); b.onclick = () => mostra(s); return b;
     }));
     barra.hidden = conf.sezioni.length<2;
+    barra.classList.toggle("tante", conf.sezioni.length>3);
     mostra(conf.sezioni.includes(pagina) ? pagina : conf.sezioni[0]);
   };
   const chiudiFinestre = () => {
@@ -8012,6 +8336,7 @@ SCHERMO_EXTRA = r"""<style>
     }
   };
   mostraRicerca = () => {}; mostraTrovati = () => {};          // le ricerche partite dal telefono restano sul telefono
+  raptorClick.ascolta(()=>conf);
   addEventListener("contextmenu", e=>e.preventDefault());
   // tastierino per il PIN: sul monitor non c'e la tastiera
   chiediPin = titolo => new Promise(fatto=>{
@@ -8035,6 +8360,7 @@ SCHERMO_EXTRA = r"""<style>
       if(x.scrollWidth>x.clientWidth+2 && /auto|scroll/.test(getComputedStyle(x).overflowX)) return true;
     return false;
   };
+  const vicinaA = verso => {const s = conf.sezioni; return s[(s.indexOf(pagina)+(verso>0 ? s.length-1 : 1))%s.length]};
   const vicina = (p, verso) => {        // verso +1: entra da sinistra (indietro); -1: entra da destra (avanti)
     const strato = el("div","","vicina"), corpo = el("main");
     corpo.append(fotografie[p] ? fotografie[p].cloneNode(true) : el("div",NOMI[p],"vicina-nome"));
@@ -8055,7 +8381,7 @@ SCHERMO_EXTRA = r"""<style>
     if(parte && parte.asse==="p"){sfoglia.mossa = false; vaiStanze(sfoglia.ora)}
     parte = null; ferma();
   };
-  const pronta = () => !!vista.querySelector("#zone .zona, #pinze > *, .al-tondo, .en-vuoto:not([hidden])") && !/Leggo/.test(vista.textContent);
+  const pronta = () => !!vista.querySelector(pagina==="luci" || pagina==="prese" ? ".c, .riquadro" : "#zone .zona, #pinze > *, .al-tondo, .en-vuoto:not([hidden])") && !/Leggo/.test(vista.textContent);
   const arrivata = (g, passa) => {
     inVolo = 0; ferma();
     g.strato.remove();                  // le pagine cercano i pezzi per nome: la copia non deve farsi trovare
@@ -8082,7 +8408,7 @@ SCHERMO_EXTRA = r"""<style>
     const t = e.touches[0], dx = t.clientX-parte.x, dy = t.clientY-parte.y;
     if(!parte.asse){                    // si decide una volta sola: di lato cambia scheda, in su e giu scorre la pagina
       if(Math.hypot(dx,dy)<14) return;
-      const lato = Math.abs(dx)>Math.abs(dy)*1.3 && conf && conf.sezioni.length>1 && conf.sezioni.includes(pagina)
+      const lato = Math.abs(dx)>Math.abs(dy)*1.3 && conf && conf.scorri!=="spento" && conf.sezioni.length>1 && conf.sezioni.includes(pagina)
         && buio.hidden && !document.querySelector("dialog[open]");
       // in su e giu sul termostato, se le stanze sono piu di una riga, si sfogliano le righe
       const stanze = !lato && Math.abs(dy)>Math.abs(dx)*1.3 && pagina==="termostato" && sfoglia.quante>1 && orariDi===null
@@ -8093,7 +8419,7 @@ SCHERMO_EXTRA = r"""<style>
         const premuto = parte.cosa.closest("button"); if(premuto) premuto.dispatchEvent(new PointerEvent("pointercancel"));
       }
       if(lato){
-        scopriPagina(); vista.style.willChange = "transform";
+        scopriPagina(); if(conf.scorri==="animato") vista.style.willChange = "transform";
         // un tasto tenuto premuto smette di ripetersi: il dito sta scorrendo
         const premuto = parte.cosa.closest("button"); if(premuto) premuto.dispatchEvent(new PointerEvent("pointercancel"));
       }
@@ -8107,10 +8433,11 @@ SCHERMO_EXTRA = r"""<style>
     if(parte.asse!=="x") return;
     // il movimento di lato e nostro: se lo si lascia anche al browser, il tocco seguente va perso
     if(e.cancelable) e.preventDefault();
+    if(conf.scorri!=="animato") return;          // senza animazione la scheda cambia quando il dito si alza
     const verso = dx>0 ? 1 : -1;
     if(!parte.g || parte.g.verso!==verso){
       if(parte.g) parte.g.strato.remove();
-      const s = conf.sezioni, p = s[(s.indexOf(pagina)+(verso>0 ? s.length-1 : 1))%s.length];
+      const p = vicinaA(verso);
       parte.g = {verso, p, strato: vicina(p,verso)};
     }
     parte.dx = dx; parte.scia.push([e.timeStamp, t.clientX]); if(parte.scia.length>12) parte.scia.shift();
@@ -8130,6 +8457,10 @@ SCHERMO_EXTRA = r"""<style>
       const v = prima && e.timeStamp>prima[0] ? (t.clientY-prima[1])/(e.timeStamp-prima[0]) : 0;
       const passa = Math.abs(dy)>innerHeight*.15 || Math.abs(dy)>40 && v*verso<-.35;
       vaiStanze(sfoglia.ora + (passa ? verso : 0), true);
+      return;
+    }
+    if(da.asse==="x" && conf && conf.scorri==="subito"){
+      if(Math.abs(dx)>=Math.min(Math.max(60, innerWidth*.08), 160) && Math.abs(dx)>Math.abs(dy)) mostra(vicinaA(dx>0 ? 1 : -1));
       return;
     }
     if(!da.g) return;
@@ -8178,7 +8509,7 @@ SCHERMO_EXTRA = r"""<style>
   buio.onclick = () => {if(conf && conf.attivo){sveglio = Date.now(); ultimoTocco = Date.now(); buio.hidden = true}};
   let notte = false, ripasso = 0, ripassato = 0;
   const ripassa = async () => {
-    if(ripasso || !conf || conf.sezioni.length<2) return;
+    if(ripasso || !conf || conf.scorri!=="animato" || conf.sezioni.length<2) return;
     const mio = ripasso = Date.now(), coperto = riposo.hidden ? el("div","","attesa") : null;
     if(coperto) document.body.append(coperto);
     const prima = conf.sezioni[0];
@@ -8260,6 +8591,7 @@ DENTRO_EXTRA = r"""<style>
  dialog#tastiera.numeri{width:min(420px,96vw);margin:auto}
 </style>
 <script>
+//__CLICK__
 (()=>{
   const radice = document.documentElement, accesso = location.pathname==="/accesso";
   radice.setAttribute("data-dentro","");
@@ -8367,6 +8699,7 @@ DENTRO_EXTRA = r"""<style>
 
   // ---- mouse, grandezza e uscita automatica, come sullo schermo
   let ultimo = Date.now(), conf = null, puntatore = "", viaTopo = null;
+  raptorClick.ascolta(()=>conf);
   const topo = e => {
     if(e.pointerType) puntatore = e.pointerType;
     const delMouse = e.type==="wheel" || (e.pointerType ? e.pointerType==="mouse" : e.type.startsWith("mouse") && puntatore==="mouse");
@@ -9330,8 +9663,16 @@ def diario_testina(ident):
 
 
 @app.post("/api/comando")
-def api_comando(c: Comando, x_casa: str = Header(default="")):
+def api_comando(c: Comando, x_casa: str = Header(default=""), richiesta: Request = None):
     controlla_origine(x_casa)
+    if dallo_schermo(richiesta):
+        comandabile_dal_monitor(c.id)
+        with blocco:
+            caldaia = any((r["id"], str(r["dp"])) == (c.id, c.dp) for r in termostato["caldaia"])
+        with allarme_blocco:
+            sirena = leggi_allarme()["sirena"] == f"{c.id}:{c.dp}"
+        if caldaia or sirena:
+            raise HTTPException(403, "La caldaia e la sirena si comandano da telefono o computer")
     with blocco:
         w = di_connessione.get(c.id)
         valore = stati.get(c.id, {}).get("dps", {}).get(c.dp)
@@ -9449,8 +9790,12 @@ class Impostazione(BaseModel):
 
 
 @app.post("/api/dispositivi/{ident}/impostazioni")
-def api_imposta(ident: str, s: Impostazione, x_casa: str = Header(default="")):
+def api_imposta(ident: str, s: Impostazione, x_casa: str = Header(default=""), richiesta: Request = None):
     controlla_origine(x_casa)
+    if dallo_schermo(richiesta):          # dal monitor solo luminosita e colore delle luci, non le altre impostazioni
+        comandabile_dal_monitor(ident)
+        if s.dp not in [v["dp"] for v in comandi_luce(trova_dispositivo(ident))]:
+            raise HTTPException(403, "Si cambia da telefono o computer")
     voce = next((v for v in voci_impostazioni(trova_dispositivo(ident)) if v["dp"] == s.dp), None)
     valore = s.valore
     if not voce:
@@ -9805,6 +10150,26 @@ PAGINA = """<!doctype html>
  dialog h3{margin:0 0 6px;text-transform:uppercase;font-size:calc(16px + var(--piu,0px))}
  #voci-menu button[hidden]{display:none!important}
  #voci-scelta h4{margin:16px 0 4px}
+ .uv-linguette{display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--card);border:1px solid var(--linea);border-radius:16px;padding:8px;margin-bottom:12px}
+ .uv-linguette button{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;min-height:48px;padding:10px;border:0;border-radius:11px;background:none;box-shadow:none;color:var(--muto);font-family:inherit;font-weight:800;font-size:calc(16px + var(--piu,0px));text-transform:none;letter-spacing:0;cursor:pointer}
+ .uv-linguette button[aria-selected="true"]{background:#f5c016;color:#17150e}
+ .uv-linguette em{font-style:normal;font-size:11px;text-transform:uppercase;padding:3px 9px;border-radius:99px;background:#17150e;color:#fff}
+ .uv-linguette em[hidden],.uv-foglio[hidden]{display:none}
+ .uv-griglia{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:12px;align-items:start;margin-bottom:12px}
+ .uv-griglia>div:not(.riquadro){display:flex;flex-direction:column;gap:12px;min-width:0}
+ .uv .riquadro{margin:0} #suoni-tasti>.riquadro{margin-bottom:12px}
+ .uv-leva{border-bottom:0} .uv .riga-menu.su .leva-menu i{background:#f5c016}
+ .uv-titolino{margin:14px 0 6px} .uv-nota{font-size:calc(13px + var(--piu,0px));margin-top:8px} .uv-esito{margin-top:8px}
+ .uv-scelta{display:flex;flex-wrap:wrap;gap:8px}
+ .uv-scelta button{flex:1 1 90px;min-height:44px;padding:8px 6px;border:1px solid var(--linea);border-radius:10px;background:var(--fondo);color:var(--testo);font-family:inherit;font-weight:800;font-size:calc(13px + var(--piu,0px));text-transform:none;letter-spacing:0;cursor:pointer}
+ .uv-scelta button[aria-pressed="true"],.uv-click button[aria-pressed="true"]{background:#f5c016;border-color:#f5c016;color:#17150e}
+ .uv-verso{margin-bottom:8px} .uv-verso button{flex:1 1 120px;min-height:120px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:10px}
+ .uv-verso i{display:block;border:3px solid currentColor;border-radius:8px} .uv-verso .uv-alto{width:44px;height:70px} .uv-verso .uv-largo{width:70px;height:44px}
+ .uv-click{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:10px}
+ .uv-click button{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px;border:1px solid var(--linea);border-radius:12px;background:var(--fondo);color:var(--testo);font-family:inherit;font-weight:800;text-align:left;text-transform:none;letter-spacing:0;cursor:pointer}
+ .uv-click small{font-size:22px;font-weight:300;opacity:.65}
+ .uv .rigavpn .stato-d{flex:none}
+ .uv .grande-tasto{width:100%} .uv code{display:block;margin-bottom:8px;overflow-wrap:anywhere}
  .riga-menu{display:flex;align-items:stretch;gap:4px;border-bottom:1px solid var(--linea);color:var(--muto)}
  .riga-menu.su{color:var(--testo)}
  .riga-menu.presa{background:var(--scelto);border-radius:8px;border-bottom-color:var(--accento)}
@@ -10202,10 +10567,11 @@ function disegnoApertura(tipo, n, aperto, lato){
 const disegnino = dentro => '<svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true">'+dentro+'</svg>';
 const TERMOMETRO = disegnino(tratto("M24 38V12a8 8 0 0 1 16 0v26a14 14 0 1 1-16 0Z",5)+'<circle cx="32" cy="49" r="7" fill="currentColor"/>'+tratto("M32 45V24",5));
 const SENSORE = disegnino('<circle cx="32" cy="32" r="7" fill="currentColor"/>'+tratto("M20 44a17 17 0 0 1 0-24M44 20a17 17 0 0 1 0 24M11 53a30 30 0 0 1 0-42M53 11a30 30 0 0 1 0 42",5));
-const PAGINE = {casa:["Dashboard","Dashboard"],sensori:["Sensori","Sensori"],luci:["Luci","Luci"],prese:["Prese","Prese"],fancoil:["Fancoil","Fancoil"],valvole:["Valvole","Valvole"],energia:["Energia","Energia"],scenari:["Scenari","Scenari"],automazioni:["Automazioni","Automazioni"],termostato:["Termostato","Termostato"],allarme:["Allarme","Sistema di allarme"],gateway:["Gateway","Gateway"],impostazioni:["Generali","Impostazioni generali"],rete:["Rete","Rete"],vpn:["VPN","VPN · accesso da fuori casa"],dataora:["Data e ora","Data e ora"],notifiche:["Notifiche","Notifiche"],aspetto:["Aspetto e screensaver","Aspetto"],schermo:["Schermo HDMI","Uscita HDMI"],sistema:["Sistema","Stato del sistema"],registro:["Registro","Registro degli eventi"],manutenzione:["Manutenzione","Manutenzione"]};
+const PAGINE = {casa:["Dashboard","Dashboard"],sensori:["Sensori","Sensori"],luci:["Luci","Luci"],prese:["Prese","Prese"],fancoil:["Fancoil","Fancoil"],valvole:["Valvole","Valvole"],energia:["Energia","Energia"],scenari:["Scenari","Scenari"],automazioni:["Automazioni","Automazioni"],termostato:["Termostato","Termostato"],allarme:["Allarme","Sistema di allarme"],gateway:["Gateway","Gateway"],impostazioni:["Generali","Impostazioni generali"],rete:["Rete","Rete"],vpn:["VPN","VPN · accesso da fuori casa"],dataora:["Data e ora","Data e ora"],notifiche:["Notifiche","Notifiche"],aspetto:["Aspetto e screensaver","Aspetto"],schermo:["Uscita video","Uscita video"],audio:["Audio","Audio"],sistema:["Sistema","Stato del sistema"],registro:["Registro","Registro degli eventi"],manutenzione:["Manutenzione","Manutenzione"]};
+//__CLICK__
 let pagina = "casa", dati = null;
 
-const IMPOSTA = ["impostazioni","rete","vpn","dataora","notifiche","aspetto","schermo","sistema","registro","manutenzione"];   // le voci del sottomenu
+const IMPOSTA = ["impostazioni","rete","vpn","dataora","notifiche","aspetto","schermo","audio","sistema","registro","manutenzione"];   // le voci del sottomenu
 let sottoAperto = false;
 function menuAttivo(){
   $("main").classList.toggle("guida", pagina==="wizard");
@@ -10724,6 +11090,8 @@ function tasto(d, i, classe, testo){
   if(i.caldaia) b.title += " · relè della caldaia";
   if(i.sirena){b.title += " · sirena dell'allarme"; b.setAttribute("aria-disabled","true")}
   b.onclick = async () => {
+    const sulMonitor = document.documentElement.hasAttribute("data-tocco");
+    if(sulMonitor && (i.caldaia || i.sirena)){await avvisa(i.caldaia?"Relè della caldaia":"Sirena dell'allarme","Si comanda da telefono o computer."); return}
     if(i.sirena){       // grigia: la comanda l'allarme. Se e rimasta accesa la si puo spegnere
       if(!i.acceso){await avvisa("Sirena dell'allarme","Questa presa è associata all'allarme: la comanda solo l'allarme. Per usarla a mano, toglila da Allarme, Impostazioni allarme."); return}
       if(!await finestrella({titolo:"Sirena dell'allarme", ok:"Spegni", annulla:"Chiudi",
@@ -10734,7 +11102,7 @@ function tasto(d, i, classe, testo){
       if(!await finestrella({titolo:"Relè della caldaia", ok:"Sì", annulla:"No", pericolo:true,
           testo:"Questo relè è associato alla caldaia. Lo vuoi "+(i.acceso?"spegnere":"accendere")+" comunque?"+termo})) return;
     }
-    b.disabled=true; invia("/api/comando",{id:d.id,dp:i.dp,acceso:!i.acceso});
+    b.disabled=true; invia("/api/comando",{id:d.id,dp:i.dp,acceso:!i.acceso}).then(async r=>{if(!r.ok && sulMonitor) avvisa(d.nome, await dettaglio(r))});
   };
   return b;
 }
@@ -10993,7 +11361,8 @@ function paginaGenere(genere){
   const g = GENERI[genere], miei = dati.dispositivi.filter(d=>d.genere===genere || (!d.genere && stanzeFan.has(d.id))), barra = el("div","","azioni");
   barra.style.marginBottom = "14px"; barra.append(bottone("+ "+g.altro,"giallo",()=>aggiungiGenere(genere)));
   $("#vista").append(barra);
-  if(!miei.length){$("#vista").append(el("div","Non ci sono ancora "+g.tanti+". Premi «"+g.altro+"», scegli il dispositivo e la stanza.","riquadro")); return}
+  if(!miei.length){$("#vista").append(el("div",document.documentElement.hasAttribute("data-tocco") ? "Non ci sono ancora "+g.tanti+". Si aggiungono da telefono o computer."
+    : "Non ci sono ancora "+g.tanti+". Premi «"+g.altro+"», scegli il dispositivo e la stanza.","riquadro")); return}
   for(const s of dati.stanze.stanze) sezione(g.titolo, s.nome, miei.filter(d=>s.dispositivi.includes(d.id)));
   sezione(g.titolo, "senza stanza", miei.filter(d=>!stanzaDi(d.id)));
 }
@@ -12720,7 +13089,7 @@ async function caricaScreensaver(box){
   r.append(el("h3","Quando nessuno tocca lo schermo"), attesa, cosa, cornice, quali, leStanze, gruppo(lNotte), notturno, esito);
   mostra(); disegnaFoto();
   box.replaceChildren(r);
-  if(!v.installato) box.prepend(el("p","Vale per il monitor touch collegato alla Raspberry (Impostazioni, Schermo HDMI).","muto"));
+  if(!v.installato) box.prepend(el("p","Vale per il monitor touch collegato alla Raspberry (Impostazioni, Uscita video).","muto"));
 }
 // la foto si rimpicciolisce qui, prima di spedirla: la Raspberry non deve faticare
 async function rimpicciolisci(f){
@@ -13716,82 +14085,193 @@ function paginaRegistro(){
 // ------- uscita HDMI: il monitor touch collegato alla Raspberry
 function paginaSchermo(){
   if($("#hdmi")) return;
-  const radice = el("div"); radice.id = "hdmi"; $("#vista").append(radice);
+  const radice = el("div"); radice.id = "hdmi"; radice.className = "uv"; $("#vista").append(radice);
   radice.append(el("div","Controllo...","riquadro"));
   seguiSchermo(radice);
 }
 async function seguiSchermo(radice){     // lo stato si aggiorna da solo; le scelte non vengono toccate mentre le cambi
-  let stato = null;
+  let modulo = null;
   while(radice.isConnected){
     try{
       const v = await (await fetch("/api/schermo/impostazioni")).json();
-      if(!stato){ radice.replaceChildren(); stato = el("div","","riquadro"); stato.style.marginTop = "0"; radice.append(stato, moduloSchermo(v)) }
-      disegnaStatoSchermo(stato, v);
+      if(!modulo){modulo = moduloSchermo(v); radice.replaceChildren(...modulo.pezzi)}
+      modulo.stato(v);
     }catch(e){}
     await new Promise(f=>setTimeout(f,4000));
   }
 }
-function disegnaStatoSchermo(box, v){
-  const chiave = JSON.stringify([v.toccato,v.monitor,v.touch,v.installato,v.aggiornato,v.vivo,v.risoluzione,v.comando]);
-  if(box.dataset.chiave===chiave) return;
-  box.dataset.chiave = chiave; box.replaceChildren();
-  const riga = (nome, valore, classe) => {const r = el("div","","rigavpn"); r.append(el("span",nome,"muto"), el("span",valore,"stato-d "+classe)); return r};
-  box.append(el("h3","Monitor"),
-    v.monitor===null ? riga("Presa HDMI","Non rilevata","allerta") : riga("Presa HDMI", v.monitor?"Monitor collegato":"Nessun monitor", v.monitor?"si":"no"),
-    riga("Tocco (cavo USB)", v.touch?"Riconosciuto":"Non visto", v.touch?"si":"allerta"),
-    riga("Prova del dito", v.toccato?"Il tocco arriva":"Tocca il monitor", v.toccato?"si":"allerta"),
-    riga("Schermo", v.vivo ? "In funzione"+(v.risoluzione?" · "+v.risoluzione:"") : !v.installato ? "Da installare" : !v.aggiornato ? "Da aggiornare" : "Fermo",
-      v.vivo?"si":v.installato&&v.aggiornato?"ko":"allerta"));
-  if(!v.installato || !v.aggiornato){
-    const c = el("code",v.comando);
-    box.append(el("p",(v.installato?"La nuova grafica ha bisogno di un altro passaggio":"La prima volta va preparata la Raspberry")
-      +": serve internet e ci vogliono diversi minuti. Apri PuTTY e scrivi questo comando."), c, bottone("Copia il comando","",()=>copiaTesto(v.comando,c)));
-  }else if(!v.vivo) box.append(el("p","Dopo un riavvio il monitor impiega circa un minuto. Se resta fermo, da PuTTY: sudo systemctl restart casahub-schermo"));
+// un interruttore con la sua scritta
+function leva(testo, su, cambia){
+  const riga = el("div","","riga-menu uv-leva"+(su?" su":"")), b = el("button","","leva-menu");
+  b.type = "button"; b.append(el("span",testo), el("i")); b.setAttribute("role","switch"); b.setAttribute("aria-checked",su);
+  riga.metti = x => {riga.classList.toggle("su",x); b.setAttribute("aria-checked",x)};
+  b.onclick = () => {riga.metti(!riga.classList.contains("su")); if(cambia) cambia(riga.classList.contains("su"))};
+  Object.defineProperty(riga,"su",{get:()=>riga.classList.contains("su")});
+  riga.append(b); return riga;
+}
+// scelta a tasti affiancati: uno solo acceso
+function aTasti(opzioni, valore, cambia){
+  const g = el("div","","uv-scelta"); g.valore = String(valore);
+  for(const [k,nome] of opzioni){
+    const b = el("button",nome); b.type = "button"; b.setAttribute("aria-pressed", String(k)===g.valore);
+    b.onclick = () => {g.valore = String(k); for(const x of g.children) x.setAttribute("aria-pressed", x===b); if(cambia) cambia(g.valore)};
+    g.append(b);
+  }
+  return g;
 }
 function moduloSchermo(v){
-  const c = v.conf, box = el("div");
-  const scheda = (titolo, ...cose) => {const r = el("div","","riquadro scheda-hdmi"); r.append(el("h3",titolo), ...cose); return r};
-  const spunta = (testo, segnata, tipo, nome) => {
-    const l = el("label","","scelta-d"), s = el("input"); s.type = tipo||"checkbox"; if(nome) s.name = nome; s.checked = segnata;
-    l.append(s, el("span",testo)); return [l,s];
+  let c = v.conf, ultimo = v;
+  const riquadro = (titolo, ...cose) => {const r = el("div","","riquadro"); if(titolo) r.append(el("h3",titolo)); r.append(...cose); return r};
+  const NOMI_PAGINE = {termostato:"Termostato", allarme:"Allarme", energia:"Energia", luci:"Luci", prese:"Prese"};
+  const linguette = el("div","","uv-linguette"), fogli = {}, tasti = {}, stati = {}, usi = {};
+  let aperta = c.uscita;
+  const apri = q => {aperta = q; for(const k in fogli){fogli[k].hidden = k!==q; tasti[k].setAttribute("aria-selected", k===q)}};
+  const inUso = () => {
+    for(const k in tasti){
+      tasti[k].querySelector("em").hidden = !(c.attivo && c.uscita===k);
+      usi[k].metti(c.attivo && c.uscita===k);
+    }
   };
-  const gruppo = (...x) => {const g = el("div","","associa-lista"); g.append(...x); return g};
-  const [lAttivo, attivo] = spunta("Usa lo schermo", c.attivo);
-  const NOMI_PAGINE = {termostato:"Termostato", energia:"Energia", allarme:"Allarme"};
-  const cose = el("div","","ordine-schermo");
-  for(const k of c.ordine||Object.keys(NOMI_PAGINE)){
-    const su = c.sezioni.includes(k), riga = el("div","","riga-menu"+(su?" su":"")); riga.dataset.voce_ = k;
-    const presa = el("button","","presa-menu"); presa.type = "button"; presa.title = "Sposta";
-    presa.setAttribute("aria-label","Sposta "+NOMI_PAGINE[k]); presa.append(el("b"));
-    const b = el("button","","leva-menu"); b.type = "button"; b.append(el("span",NOMI_PAGINE[k]), el("i"));
-    b.setAttribute("role","switch"); b.setAttribute("aria-checked",su);
-    b.onclick = () => {b.setAttribute("aria-checked",riga.classList.toggle("su")); esito.textContent = ""};
-    riga.append(presa,b); cose.append(riga);
-    trascinaVoce(riga, presa, ()=>[...cose.children].map(x=>x.dataset.voce_), ()=>{esito.textContent = "Ordine cambiato: premi Salva."});
-  }
-  const grandezza = scelte([["auto","Automatica"],["1","Normale"],["1.25","Grande"],["1.5","Molto grande"],["1.75","Enorme"],["2","Doppia"]]); grandezza.value = c.grandezza;
-  const mouse = scelte([["1","Abilitato, insieme al touch"],["0","Disabilitato: solo touch"]]); mouse.value = c.mouse===false ? "0" : "1";
-  const misure = el("div","","modulo"); misure.append(campo("Grandezza di scritte e tasti",grandezza), campo("Mouse",mouse));
-  const esito = el("div","","muto"); esito.setAttribute("aria-live","polite");
-  box.onchange = () => {esito.textContent = ""};
-  const salva = bottone("Salva","giallo grande-tasto",async()=>{
-      if(mouse.value==="0" && c.mouse!==false){        // se il monitor si presentasse come un mouse, non risponderebbe piu
-        let ora = v; try{ ora = await (await fetch("/api/schermo/impostazioni")).json() }catch(e){}
+  for(const q of ["hdmi","dsi"]){
+    const NOME = q.toUpperCase(), u = c.uscite[q], foglio = el("div","","uv-foglio");
+    const t = el("button"); t.type = "button"; t.setAttribute("role","tab"); t.append(el("span","Uscita "+NOME), el("em","in uso"));
+    t.onclick = () => apri(q); tasti[q] = t; linguette.append(t);
+    const esito = el("div","","muto uv-esito"); esito.setAttribute("aria-live","polite");
+    const pulisci = () => {esito.textContent = ""};
+    const sinistra = el("div"), destra = el("div"), griglia = el("div","","uv-griglia"); griglia.append(sinistra, destra);
+
+    // ---- il monitor
+    const usa = leva("Usa questa uscita", c.attivo && c.uscita===q, pulisci); usi[q] = usa;
+    const stato = el("div"); stati[q] = stato;
+    sinistra.append(riquadro("Monitor "+NOME, usa, stato,
+      el("div","Si usa un monitor alla volta: accendendo questa uscita l'altra si spegne.","muto uv-nota")));
+
+    // ---- come e montato (il DSI nasce in verticale)
+    let verso = null, capovolto = null;
+    if(q==="dsi"){
+      verso = aTasti([["verticale","Verticale"],["orizzontale","Orizzontale"]], u.verso, pulisci); verso.classList.add("uv-verso");
+      for(const [i,b] of [...verso.children].entries()) b.prepend(el("i","",i?"uv-largo":"uv-alto"));
+      capovolto = leva("Capovolto (gira di 180°)", u.capovolto, pulisci);
+      sinistra.append(riquadro("Come è montato", verso, capovolto));
+    }
+
+    // ---- scritte, comandi, scorrimento, luminosita
+    const grandezza = aTasti([["auto","Automatica"],["1","Normale"],["1.25","Grande"],["1.5","Molto grande"],["1.75","Enorme"],["2","Doppia"]], u.grandezza, pulisci);
+    const mouse = q==="hdmi" ? aTasti([["1","Insieme al touch"],["0","Solo touch"]], u.mouse===false?"0":"1", pulisci) : null;
+    const scorri = aTasti([["animato","Animato"],["subito","Senza animazione"],["spento","Spento"]], u.scorri, pulisci);
+    const cose_ = [el("div","Grandezza di scritte e tasti","muto uv-titolino"), grandezza];
+    if(mouse) cose_.push(el("div","Mouse","muto uv-titolino"), mouse);
+    cose_.push(el("div","Scorrimento col dito fra le schede","muto uv-titolino"), scorri,
+      el("div","Se sulla Raspberry 3 va a scatti, usa Senza animazione: la pagina cambia di colpo.","muto uv-nota"));
+    let luce = null;
+    if(q==="dsi"){
+      luce = el("input"); luce.type = "range"; luce.className = "cursore"; luce.min = 10; luce.max = 100; luce.step = 5; luce.value = u.luce;
+      luce.setAttribute("aria-label","Luminosità"); luce.oninput = pulisci;
+      cose_.push(el("div","Luminosità","muto uv-titolino"), luce);
+    }
+    const scritte = riquadro(q==="dsi" ? "Scritte, comandi e luminosità" : "Scritte e comandi", ...cose_);
+
+    // ---- le schede sul monitor
+    const cose = el("div","","ordine-schermo");
+    for(const k of u.ordine){
+      const su = u.sezioni.includes(k), riga = el("div","","riga-menu"+(su?" su":"")); riga.dataset.voce_ = k;
+      const presa = el("button","","presa-menu"); presa.type = "button"; presa.title = "Sposta";
+      presa.setAttribute("aria-label","Sposta "+NOMI_PAGINE[k]); presa.append(el("b"));
+      const b = el("button","","leva-menu"); b.type = "button"; b.append(el("span",NOMI_PAGINE[k]), el("i"));
+      b.setAttribute("role","switch"); b.setAttribute("aria-checked",su);
+      b.onclick = () => {b.setAttribute("aria-checked",riga.classList.toggle("su")); pulisci()};
+      riga.append(presa,b); cose.append(riga);
+      trascinaVoce(riga, presa, ()=>[...cose.children].map(x=>x.dataset.voce_), ()=>{esito.textContent = "Ordine cambiato: premi Salva."});
+    }
+    const pagine = riquadro("Schede sul monitor",
+      el("div","Trascina le tre lineette per cambiare l'ordine: la prima è quella che si apre. L'interruttore la mostra o la nasconde.","muto"), cose);
+    const fermo = riquadro("Quando nessuno lo tocca", el("div","Screensaver, foto e schermo nero di notte.","muto"),
+      bottone("Apri Aspetto e screensaver","",()=>vaiA("aspetto")));
+    if(q==="dsi") destra.append(pagine, scritte, fermo);
+    else{sinistra.append(scritte); destra.append(pagine, fermo)}
+
+    const salva = bottone("Salva","giallo grande-tasto",async()=>{
+      if(mouse && mouse.valore==="0" && c.uscite.hdmi.mouse!==false){     // se il monitor si presentasse come un mouse, non risponderebbe piu
+        let ora = ultimo; try{ ora = await (await fetch("/api/schermo/impostazioni")).json() }catch(e){}
         if(!ora.toccato && !await finestrella({titolo:"Disabilitare il mouse?", ok:"Disabilita",
             testo:"Dall'ultimo riavvio non ho ancora ricevuto un tocco dal monitor: per sicurezza toccalo una volta e riprova. Se continui e il monitor non risponde più, riabilita il mouse da qui."})) return;
       }
-      const r = await invia("/api/schermo/impostazioni",{mouse:mouse.value==="1", attivo:attivo.checked, ordine:[...cose.children].map(x=>x.dataset.voce_), sezioni:[...cose.children].filter(x=>x.classList.contains("su")).map(x=>x.dataset.voce_), grandezza:grandezza.value});
-      if(!r.ok){const j = await r.json().catch(()=>({})); avvisa("Schermo", typeof j.detail==="string"?j.detail:"Dati non validi"); return}
-      c.mouse = mouse.value==="1";
-      esito.textContent = (await r.json().catch(()=>({}))).riavvio ? "Salvato. Lo schermo si riavvia: ci mette fino a un minuto." : "Salvato. Lo schermo si aggiorna in pochi secondi.";
+      const scelta = {uscita:q, attivo:usa.su, ordine:[...cose.children].map(x=>x.dataset.voce_),
+        sezioni:[...cose.children].filter(x=>x.classList.contains("su")).map(x=>x.dataset.voce_),
+        grandezza:grandezza.valore, mouse:mouse ? mouse.valore==="1" : u.mouse, scorri:scorri.valore};
+      if(q==="dsi") Object.assign(scelta, {verso:verso.valore, capovolto:capovolto.su, luce:Number(luce.value)});
+      const r = await invia("/api/schermo/impostazioni", scelta), j = await r.json().catch(()=>({}));
+      if(!r.ok){avvisa("Uscita video", typeof j.detail==="string"?j.detail:"Dati non validi"); return}
+      try{c = (await (await fetch("/api/schermo/impostazioni")).json()).conf; inUso(); disegna_(ultimo)}catch(e){}
+      esito.textContent = j.riavvio ? "Salvato. Lo schermo si riavvia: ci mette fino a un minuto." : "Salvato. Lo schermo si aggiorna in pochi secondi.";
     });
-  box.append(scheda("Cosa si vede sullo schermo", gruppo(lAttivo), el("div","Pagine da mostrare","sotto-titolo"),
-      el("div","Trascina le tre lineette per cambiare l'ordine dei tasti: la prima è la pagina che si vede all'inizio. L'interruttore la mostra o la nasconde.","muto"), cose),
-    scheda("Scritte e comandi", misure),
-    scheda("Quando nessuno lo tocca", el("div","Screensaver (salvaschermo), cornice di foto e schermo nero di notte si scelgono in Aspetto e screensaver."),
-      bottone("Apri Aspetto e screensaver","",()=>vaiA("aspetto"))),
-    salva, esito, el("p","I colori sono quelli scelti in Aspetto. Stanze, orari e impostazioni si cambiano da telefono o computer; il PIN in Allarme, Impostazioni allarme.","muto"));
-  return box;
+    foglio.append(griglia, salva, esito); fogli[q] = foglio;
+  }
+  const disegna_ = v => {
+    ultimo = v;
+    const riga = (nome, valore, classe) => {const r = el("div","","rigavpn"); r.append(el("span",nome,"muto"), el("span",valore,"stato-d "+classe)); return r};
+    for(const q in stati){
+      const box = stati[q], uso = c.uscita===q;
+      const chiave = JSON.stringify([uso,c.attivo,v.toccato,v.monitor,v.touch,v.dsi,v.installato,v.aggiornato,v.vivo,v.risoluzione]);
+      if(box.dataset.chiave===chiave) continue;
+      box.dataset.chiave = chiave; box.replaceChildren();
+      if(q==="hdmi") box.append(
+        v.monitor===null ? riga("Presa HDMI","Non rilevata","allerta") : riga("Presa HDMI", v.monitor?"Monitor collegato":"Nessun monitor", v.monitor?"si":"no"),
+        riga("Tocco (cavo USB)", v.touch?"Riconosciuto":"Non visto", v.touch?"si":"no"));
+      else box.append(
+        riga("Monitor", v.dsi.monitor?"Collegato":"Non visto", v.dsi.monitor?"si":"no"),
+        riga("Tocco", v.dsi.touch?"Riconosciuto":"Non visto", v.dsi.touch?"si":"no"));
+      if(uso && c.attivo) box.append(riga("Prova del dito", v.toccato?"Il tocco arriva":"Tocca il monitor", v.toccato?"si":"allerta"),
+        riga("Schermo", v.vivo ? "In funzione"+(v.risoluzione?" · "+v.risoluzione:"") : !v.installato ? "Da installare" : !v.aggiornato ? "Da aggiornare" : "Fermo",
+          v.vivo?"si":v.installato&&v.aggiornato?"ko":"allerta"));
+      const comando = (testo, quale) => {const code = el("code",quale); box.append(el("p",testo), code, bottone("Copia il comando","",()=>copiaTesto(quale,code)))};
+      if(q==="dsi" && !v.dsi.preparato){
+        comando("Prima va preparata la Raspberry. Collega il monitor DSI a Raspberry spenta, accendi, apri PuTTY e scrivi questo comando (serve internet, qualche minuto). Poi riavvia con sudo reboot.", v.dsi.comando);
+        box.append(el("p","Fallo solo con il monitor collegato: senza, potresti non vedere immagini nemmeno sull'HDMI. Si annulla con lo stesso comando, scrivendo --senza-dsi al posto di --dsi.","muto uv-nota"));
+      }else if(q==="hdmi" && (!v.installato || !v.aggiornato))
+        comando((v.installato?"La nuova grafica ha bisogno di un altro passaggio":"La prima volta va preparata la Raspberry")
+          +": serve internet e ci vogliono diversi minuti. Apri PuTTY e scrivi questo comando.", v.comando);
+      else if(uso && c.attivo && !v.vivo) box.append(el("p","Dopo un riavvio il monitor impiega circa un minuto. Se resta fermo, da PuTTY: sudo systemctl restart casahub-schermo"));
+    }
+  };
+  inUso(); apri(aperta);
+  const nota = el("p","I colori sono quelli scelti in Aspetto. Stanze, orari e impostazioni si cambiano da telefono o computer; il PIN in Allarme, Impostazioni allarme.","muto");
+  return {pezzi:[linguette, fogli.hdmi, fogli.dsi, nota], stato:disegna_};
+}
+// ------- Impostazioni, Audio: i suoni dei tasti del monitor
+function paginaAudio(){
+  if($("#suoni-tasti")) return;
+  const radice = el("div"); radice.id = "suoni-tasti"; radice.className = "uv"; $("#vista").append(radice);
+  radice.append(el("div","Controllo...","riquadro"));
+  fetch("/api/audio").then(r=>r.json()).then(v=>{
+    const esito = el("div","","muto uv-esito"); esito.setAttribute("aria-live","polite");
+    const pulisci = () => {esito.textContent = ""};
+    const suono = leva("Suono dei tasti sul monitor", v.suono, pulisci);
+    const primo = el("div","","riquadro"); primo.style.marginTop = "0";
+    primo.append(suono, el("div","Suona a ogni tocco: termostato, allarme, luci, prese, stanze dello screensaver e PIN.","muto uv-nota"));
+    let click = v.click;
+    const volume = el("input"); volume.type = "range"; volume.className = "cursore"; volume.min = 0; volume.max = 100; volume.step = 5; volume.value = v.volume;
+    volume.setAttribute("aria-label","Volume"); volume.oninput = pulisci; volume.onchange = () => raptorClick.suona(click, Number(volume.value));
+    const lista = el("div","","uv-click");
+    raptorClick.nomi.forEach((nome,n)=>{
+      const b = el("button"); b.type = "button"; b.append(el("small",String(n+1)), el("span","▶ "+nome)); b.setAttribute("aria-pressed", click===n+1);
+      b.onclick = () => {click = n+1; for(const x of lista.children) x.setAttribute("aria-pressed", x===b); pulisci(); raptorClick.suona(click, Number(volume.value))};
+      lista.append(b);
+    });
+    const scegli = el("div","","riquadro");
+    scegli.append(el("h3","Scegli il click"), el("div","Toccane uno per sentirlo su questo apparecchio.","muto"), lista);
+    const presa = aTasti([["jack","Presa cuffie"],["hdmi","Monitor HDMI"]], v.audio, pulisci);
+    const forte = el("div","","riquadro"); forte.append(el("h3","Volume"), volume);
+    const esce = el("div","","riquadro");
+    esce.append(el("h3","Esce da"), presa, el("div","Il monitor DSI non ha altoparlanti: serve una cassa amplificata nella presa cuffie della Raspberry.","muto uv-nota"));
+    const griglia = el("div","","uv-griglia"); griglia.append(forte, esce);
+    const salva = bottone("Salva","giallo grande-tasto",async()=>{
+      const r = await invia("/api/audio",{suono:suono.su, click:click, volume:Number(volume.value), audio:presa.valore}), j = await r.json().catch(()=>({}));
+      if(!r.ok){avvisa("Audio", typeof j.detail==="string"?j.detail:"Dati non validi"); return}
+      esito.textContent = j.riavvio ? "Salvato. Lo schermo si riavvia: ci mette fino a un minuto." : "Salvato. Il monitor si aggiorna in pochi secondi.";
+    });
+    radice.replaceChildren(primo, scegli, griglia, salva, esito);
+  }).catch(()=>{radice.textContent = "Sistema non raggiungibile"});
 }
 // ------- VPN Tailscale
 function paginaVpn(){
@@ -14064,6 +14544,7 @@ function disegna(){
   if(pagina==="rete"){ paginaRete(); return }
   if(pagina==="vpn"){ paginaVpn(); return }
   if(pagina==="schermo"){ paginaSchermo(); return }
+  if(pagina==="audio"){ paginaAudio(); return }
   if(pagina==="sistema"){ paginaSistema(); if(dati) mostraSalute(dati.salute); return }
   if(pagina==="registro"){ paginaRegistro(); return }
   if(pagina==="dataora"){ paginaDataOra(); return }
@@ -14373,6 +14854,7 @@ if(!TOCCO) caricaCloud().then(async()=>{       // la guida Tuya si apre da sola 
   if(!s.dispositivi.length) vaiA("impostazioni");
 });
 </script></body></html>"""
+PAGINA = PAGINA.replace("//__CLICK__", CLICK_JS)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -14382,7 +14864,7 @@ def pagina(richiesta: Request = None):
 
 def sul_monitor(testo, richiesta):
     """Sul monitor alle pagine si aggiungono tastiera a schermo, tasto per tornare indietro e uscita automatica."""
-    return con_tema_monitor(testo).replace("</body></html>", DENTRO_EXTRA + "</body></html>") if di_schermo(richiesta) else testo
+    return con_tema_monitor(testo).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>") if di_schermo(richiesta) else testo
 
 
 

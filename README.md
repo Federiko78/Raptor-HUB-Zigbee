@@ -1,6 +1,6 @@
 # Raptor Hub Zigbee
 
-Pannello di casa per **Raspberry Pi**: dispositivi **Zigbee** (chiavetta ConBee II con Zigbee2MQTT), **Tuya** e **Shelly** in un'unica pagina web, usabile da PC, telefono e touchscreen HDMI.
+Pannello di casa per **Raspberry Pi**: dispositivi **Zigbee** (chiavetta ConBee II con Zigbee2MQTT), **Tuya** e **Shelly** in un'unica pagina web, usabile da PC, telefono e touchscreen HDMI o DSI.
 
 > Stato: in sviluppo attivo, provato su Raspberry Pi 3B+ con Raspberry Pi OS Lite (Trixie).
 
@@ -11,7 +11,7 @@ Pannello di casa per **Raspberry Pi**: dispositivi **Zigbee** (chiavetta ConBee 
 - **Automazioni** e **scenari**, anche con alba e tramonto.
 - **Allarme** con ritardi, PIN, sirena e avvisi su telefono (Telegram, ntfy, email).
 - **Consumi** con Shelly EM: grafici, storico e file CSV.
-- Schermo **touch HDMI** a tutto schermo, con salvaschermo: anche l'orologio con le stanze in basso, che si accendono e spengono con un tocco.
+- Schermo **touch HDMI o DSI** (Waveshare 10,1", verticale o orizzontale) a tutto schermo, con salvaschermo: anche l'orologio con le stanze in basso, che si accendono e spengono con un tocco.
 - Registro eventi, backup cifrato (anche su chiavetta USB), accesso da fuori casa con Tailscale.
 
 ## Installazione
@@ -48,7 +48,8 @@ cd ~/Raptor-Hub && sudo bash installa-zigbee.sh
 
 Apri `http://IP-DEL-RASPBERRY:60000` e scegli la password del pannello (almeno 6 caratteri). I dispositivi Zigbee si aggiungono dalla Dashboard con **Aggiungi Zigbee**.
 
-Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in **Impostazioni → Schermo HDMI**.
+Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in **Impostazioni → Uscita video**.
+Per il monitor **DSI** il comando finisce con `--installa-schermo --dsi`: va lanciato solo con il monitor collegato, poi si riavvia (`sudo reboot`). Per annullare: `--senza-dsi`.
 
 ## Aggiornamento
 
