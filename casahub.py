@@ -1334,10 +1334,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.43"
+VERSIONE = "0.2.44"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.44", [
+        ("nuovo", "Termostato: cinque grafiche chiare (Porcellana, Grande arco, Ghiera a tacche, Sole, Termometri) per pannello web, app e touchscreen. Sul touchscreen e nell'app diventa chiara tutta la pagina del termostato."),
+        ("nuovo", "Touchscreen: la grafica del termostato si sceglie anche qui, fra tutte quelle del pannello web e dell'app (Impostazioni, Touchscreen)."),
+        ("corretto", "Touchscreen: quando lo schermo si è spento, il tocco che lo riaccende torna sullo screensaver e non entra più nel pannello."),
+    ]),
     ("0.2.43", [
         ("migliorato", "Impostazioni riordinate: Pannello web, App e Touchscreen hanno ognuno la sua pagina, con tema e grafiche solo suoi."),
         ("nuovo", "App e touchscreen possono avere screensaver diversi: cosa si vede, stanze, temperature, foto e schermo nero di notte."),
@@ -1561,8 +1566,8 @@ SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in (*TIPI_APERTURA
                   "ore": ("24", "12"),     # il primo e quello iniziale
                   "grafico": ("sopra", "colonne", "righe"),
                   "colonne": ("4", "3"),   # stanze del termostato per riga su computer (sul telefono sempre una)
-                  # disegno delle schede del termostato: app, telefono e computer (il monitor resta con quello di sempre)
-                  "termo": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal"),
+                  # disegno delle schede del termostato: pannello web ("app_" per l'app, "monitor_termo" per il touchscreen)
+                  "termo": ("attuale", "porcellana", "arco", "ghiera", "sole", "termometri", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal"),
                   # tasti di Luci e Prese: solo nell'app
                   "stile_tasti": ("piastrelle", "righe", "tondi", "prima"),
                   "stile_centrale": ("riquadri", "elenco", "alto"), "riposo_app": ("casa", "anello", "prima"), "riposo_monitor": ("prima", "casa", "anello", "orologio"),
@@ -1573,6 +1578,7 @@ SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in (*TIPI_APERTURA
 EREDITATE = {"app_tema": "tema", "app_colonne": "colonne", "app_grafico": "grafico", "app_schede": "schede", "app_termo": "termo",
              "app_stile_tasti": "stile_tasti", "app_stile_centrale": "stile_centrale", "monitor_schede": "schede"}
 SCELTE_ASPETTO.update({nuova: SCELTE_ASPETTO[da] for nuova, da in EREDITATE.items()})
+SCELTE_ASPETTO["monitor_termo"] = SCELTE_ASPETTO["termo"]      # il touchscreen parte da "attuale" e ha la sua scelta
 # dello screensaver l'app ha la sua copia di queste
 PROPRIE_APP = ("saver", "sensori", "nomi", "foto_ogni", "foto_ora", "foto_temp", "notte", "dalle", "alle", "stanze", "tocco")
 FILE_STORICO_TEMP = CARTELLA / "temperature.json"   # le temperature di oggi, un punto ogni dieci minuti
@@ -5452,7 +5458,7 @@ def stato_termostato():
                            and all(confermato(k) for k in suoi if k in chiesto_da)
                            and (z["chiama"] or z["gelo"] or any(k in chiesto_da for k in suoi) or z["testine"]))
     casa["fiamma"] = casa["scalda"] and any(z["fiamma"] for z in zone)
-    if aspetto()["termo"] == "giornata":
+    if "giornata" in (aspetto()["termo"], aspetto()["app_termo"], aspetto()["monitor_termo"]):
         for z in zone + liberi:
             z["giorno"] = [] if z.get("libera") else fasce_di_oggi(regime(z), ora)
             z["storico"] = temperature_di_oggi(z["sensore"], ora)
@@ -8193,7 +8199,7 @@ def con_valori(testo, valori):
 
 def con_tema_monitor(testo):
     """Sulle pagine mostrate dal monitor valgono le scelte del touchscreen."""
-    valori = {"tema": tema_monitor(), "colonne": colonne_monitor(), "schede": aspetto()["monitor_schede"]}
+    valori = {"tema": tema_monitor(), "colonne": colonne_monitor(), "schede": aspetto()["monitor_schede"], "termo": aspetto()["monitor_termo"]}
     grafico = conf_schermo()["grafico"]        # lo stile del grafico scelto toccando il monitor
     if grafico in SCELTE_ASPETTO["grafico"]:
         valori["grafico"] = grafico
@@ -8207,19 +8213,12 @@ def con_scelte_app(testo):
     return con_valori(testo, valori).replace('<html lang="it" ', '<html lang="it" data-chi="app" ', 1)
 
 
-def stile_di_sempre(testo):
-    """Sul monitor il termostato resta com'e: gli stili di Aspetto sono per app, telefono e computer."""
-    return testo.replace('<html lang="it" ', '<html lang="it" data-termo-fermo ', 1)
-
-
 @app.get("/schermo", response_class=HTMLResponse)
 def pagina_schermo_touch(richiesta: Request = None):
     """Il pannello come lo vede il monitor: solo termostato, energia e allarme, con tasti da dito."""
     app_ = da_app(richiesta)
     testo = (con_scelte_app if app_ else con_tema_monitor)(vesti(PAGINA))
     testo = testo.replace('<html lang="it" ', '<html lang="it" data-tocco data-app="%s" ' % VERSIONE if app_ else '<html lang="it" data-tocco ', 1)
-    if not app_:
-        testo = stile_di_sempre(testo)
     extra = SCHERMO_EXTRA.replace("__CARATTERE__", CARATTERE_MONITOR) + (APP_SCHERMO if app_ else "")
     risposta = HTMLResponse(testo.replace("</body></html>", extra + "</body></html>"))
     if app_:
@@ -8579,7 +8578,7 @@ def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
     del_suo = lambda voce: a_[("app_" if app_ else "") + voce]
     return {"conf": conf, "versione": VERSIONE, "sistema": in_arresto, "notte": di_notte(conf, adesso), "urgente": fase in ("entrata", "allarme"),
             "tema": a_["app_tema"] if app_ else tema_monitor(conf), "colonne": a_["app_colonne"] if app_ else colonne_monitor(conf),
-            "termo": del_suo("termo"), "stile_tasti": del_suo("stile_tasti"), "stile_allarme": a_["stile_allarme"],
+            "termo": a_["app_termo" if app_ else "monitor_termo"], "stile_tasti": del_suo("stile_tasti"), "stile_allarme": a_["stile_allarme"],
             "stile_centrale": del_suo("stile_centrale"), "riposo": a_["riposo_app" if app_ else "riposo_monitor"],
             "centrale": riposo_centrale() if saver == "termostati" else None,
             "foto": elenco_foto() if saver == "foto" else [],
@@ -10046,6 +10045,8 @@ SCHERMO_EXTRA = r"""<style>
   buio.onclick = () => {
     if(!conf || !conf.attivo) return;
     sveglio = Date.now(); ultimoTocco = ultimoContatto = Date.now(); buio.hidden = true; luce(true);
+    // si riaccende sul salvaschermo, non dentro il pannello: per entrare si fa come sempre
+    if(conf.fermo==="orologio"){lascia(); scopriPagina(); chiudiFinestre(); mostra(conf.sezioni[0]); scrollTo(0,0); vaiStanze(0); riposo.hidden = false; orologio()}
   };
   let notte = false, ripasso = 0, ripassato = 0;
   const ripassa = async () => {
@@ -10104,7 +10105,7 @@ SCHERMO_EXTRA = r"""<style>
       misura();
       disegnaBarra();
       document.documentElement.dataset.tema = j.tema;
-      if(nellaApp && j.termo) document.documentElement.dataset.termo = j.termo;
+      if(j.termo) document.documentElement.dataset.termo = j.termo;
       if(j.stile_tasti) document.documentElement.dataset.stile_tasti = j.stile_tasti;
       if(j.stile_centrale) document.documentElement.dataset.stile_centrale = j.stile_centrale;
       centrale = j.centrale||null; stileRiposo = j.riposo||"prima";
@@ -12182,6 +12183,76 @@ details.al-tendina.al-gruppo[open],details.al-tendina.al-modo[open]{padding-bott
  .zona.st.st-minimal .btn.giallo{background:#fbd5ac;color:#2b1d12;box-shadow:none}
  .zona.st.st-minimal .stato-d.si{background:#cdefd3;color:#10602a} .zona.st.st-minimal .stato-d.no{background:#efe7dd;color:#5c4d40}
  .zona.st.st-minimal .stato-d.ko{background:#fbdde2;color:#9b1030} .zona.st.st-minimal .stato-d.allerta{background:#fde3c4;color:#8a4300} .zona.st.st-minimal .stato-d.moto{background:#fde3c4;color:#8a4300}
+/* i cinque stili chiari: la scheda */
+ .zona.st.st-chiaro{--testo:#1f2937;--testo2:#374151;--muto:#4d586b;--muto2:#4a5266;--accento:#a8430c;--scelto:#fde3c8;--card:#fff;--card2:#fff;--btn:#f2f3f6;--bordo-btn:#d9dee7;--bordo-card:#e1e6ee;--campo:#fff;--pallino:#e3e7ee;--spento:#b9c4d2;--linea:#dde2ea;--verde:#067a40;--rosso:#c4173a;--scelta:#14213d;--scelta-t:#fff;color-scheme:light;background:#fff;border:1px solid var(--bordo-card)}
+ .zona.st.st-porcellana{--testo:#1f2937;--btn:#eef1f5;--scelta:#2f3b52;background:#eef1f5;border-color:transparent;box-shadow:7px 7px 18px #cbd2dc,-6px -6px 16px #fff}
+ .zona.st.st-porcellana .modi .btn:not(.giallo),.zona.st.st-porcellana .azioni>.btn:not(.giallo){box-shadow:3px 3px 8px #cbd2dc,-3px -3px 8px #fff;border-color:transparent}
+ /* sul pannello scuro il riflesso bianco diventerebbe un alone */
+ :root:not([data-tema="chiaro"]):not([data-tocco]) .zona.st.st-porcellana{box-shadow:0 12px 28px -14px #000}
+ .zona.st.st-arco{--testo:#14213d;--scelta:#14213d;--bordo-card:#e8eaef}
+ .zona.st.st-ghiera{--testo:#0f2747;--btn:#e8edf3;--scelta:#0f2747;--bordo-card:#dfe6ef}
+ .zona.st.st-sole{--testo:#241705;--muto:#54493c;--muto2:#54493c;--btn:#f5f3ef;--bordo-btn:#e7e4df;--bordo-card:#ece8e1;--scelta:#ffb02e;--scelta-t:#241705}
+ .zona.st.st-termometri{--testo:#10243e;--muto:#3f5270;--muto2:#3f5270;--btn:#eef2f6;--scelta:#10243e;--bordo-card:#d6e2ee}
+ .zona.st.st-termometri.centrale{border:3px solid #10243e}
+ .zona.st.st-chiaro.scalda{border-color:#e07a00}
+ .zona.st.st-chiaro .btn{box-shadow:none}
+ .zona.st.st-chiaro .btn.giallo{background:var(--scelta);border-color:transparent;color:var(--scelta-t);box-shadow:none}
+ .zona.st.st-chiaro .stato-d.si{background:#d3efd9;color:#0d5c26} .zona.st.st-chiaro .stato-d.no{background:#e9edf3;color:#3d4756}
+ .zona.st.st-chiaro .stato-d.ko{background:#fbdde2;color:#9b1030} .zona.st.st-chiaro .stato-d.allerta,.zona.st.st-chiaro .stato-d.moto{background:#fde3c4;color:#8a3d00}
+ .manopola.q .q-porcellana{fill:#eef1f5;filter:drop-shadow(5px 5px 8px #c5cdd9) drop-shadow(-5px -5px 8px #fff)}
+ .zona.st.st-chiaro .manopola.q{background:none}
+ .zona.st.st-chiaro .manopola .frecce .btn{background:var(--btn);border:1px solid var(--bordo-btn);color:var(--testo);box-shadow:none}
+ .zona.st.st-porcellana .manopola .frecce .btn{border-color:transparent;box-shadow:5px 5px 12px #cbd2dc,-5px -5px 12px #fff}
+ .zona.st.st-arco .manopola .frecce .btn{border-radius:18px}
+ .zona.st.st-sole .manopola .frecce .btn{background:#241705;border-color:transparent;color:#fff}
+ .zona.st.st-termometri .manopola .frecce .btn{border-radius:18px}
+ .manopola.q-arco .frecce,.manopola.q-sole .frecce{gap:8px;justify-content:space-between;width:100%;max-width:300px;margin-left:auto;margin-right:auto}
+ .ch-centro{display:flex;flex-direction:column;align-items:center;flex:1;min-width:0;line-height:1.1}
+ .ch-centro span{font-size:14px;color:var(--muto2)} .ch-centro b{font-size:40px;font-weight:800;color:var(--accento);letter-spacing:-1px;white-space:nowrap}
+ .zona.st.st-sole .ch-centro b{color:var(--testo)}
+ @media (max-height:640px) and (orientation:landscape){
+  html[data-app] #zone .manopola .ch-centro span{display:none}
+  html[data-app] #zone .manopola .ch-centro b{font-size:24px}
+  html[data-app] #zone .manopola.q-arco .frecce,html[data-app] #zone .manopola.q-sole .frecce{max-width:220px}
+ }
+/* app e touchscreen: con uno stile chiaro e chiara tutta la pagina del termostato */
+ html:root[data-tocco][data-chiara]{--fondo:#fff;--testo:#1f2937;--testo2:#374151;--muto:#4d586b;--muto2:#4a5266;--accento:#a8430c;--scelto:#fde3c8;--card:#fff;--card2:#fff;--tess:#fff;--campo:#eef1f5;--btn:#f2f3f6;--bordo-btn:#d9dee7;--bordo-card:#e1e6ee;--linea:#dde2ea;--pallino:#e3e7ee;--spento:#b9c4d2;--verde:#067a40;--rosso:#c4173a;--lastra:#fff;--rilievo:none;--barra:#2f3b52;--barra-t:#fff;--scelta:#14213d;--scelta-t:#fff;color-scheme:light}
+ html:root[data-tocco][data-chiara="porcellana"]{--fondo:#eef1f5;--card:#eef1f5;--card2:#eef1f5;--lastra:#eef1f5;--btn:#eef1f5;--campo:#e2e7ee;--scelta:#2f3b52;--rilievo:6px 6px 16px #cbd2dc,-5px -5px 14px #fff}
+ html:root[data-tocco][data-chiara="arco"]{--testo:#14213d;--card:#f2f3f6;--barra:#ffe8d9;--barra-t:#a03806}
+ html:root[data-tocco][data-chiara="ghiera"]{--fondo:#f3f6f9;--testo:#0f2747;--btn:#e8edf3;--barra:#0f2747;--scelta:#0f2747}
+ html:root[data-tocco][data-chiara="sole"]{--testo:#241705;--muto:#54493c;--muto2:#54493c;--btn:#f5f3ef;--campo:#f5f3ef;--bordo-card:#e7e4df;--barra:#241705;--scelta:#ffb02e;--scelta-t:#241705}
+ html:root[data-tocco][data-chiara="termometri"]{--fondo:#dfeaf4;--testo:#10243e;--muto:#3f5270;--muto2:#3f5270;--campo:#eef2f6;--barra:#10243e;--scelta:#10243e}
+ html:root[data-tocco][data-chiara] body{background:var(--fondo);color:var(--testo)}
+ html:root[data-tocco][data-chiara] body::before{content:"";position:fixed;inset:0;z-index:-1;background:var(--fondo)}
+ html:root[data-tocco][data-chiara] header h1{color:var(--testo)}
+ html:root[data-tocco][data-chiara] .riquadro{background:var(--lastra);border:1px solid var(--bordo-card);box-shadow:var(--rilievo)}
+ html:root[data-tocco][data-chiara="porcellana"] .riquadro{border-color:transparent}
+ html:root[data-tocco][data-chiara] .seg{background:var(--campo);border-color:var(--bordo-card)}
+ html:root[data-tocco][data-chiara] .seg button{color:var(--testo)}
+ html:root[data-tocco][data-chiara] #generale .seg button.si,html:root[data-tocco][data-chiara] .gg.on{background:var(--scelta);color:var(--scelta-t);box-shadow:none}
+ html:root[data-tocco][data-chiara] .gg:not(.on){background:var(--campo);color:var(--testo)}
+ html:root[data-tocco][data-chiara] #generale .btn:not(.on){background:var(--btn);color:var(--testo);border:1px solid var(--bordo-btn);box-shadow:none}
+ html:root[data-tocco][data-chiara] #barra-tocco{background:var(--fondo);border-top:1px solid var(--linea)}
+ html:root[data-tocco][data-chiara] #barra-tocco button{background:var(--card);border:1px solid var(--bordo-card);color:var(--testo);box-shadow:none}
+ html:root[data-tocco][data-chiara="porcellana"] #barra-tocco button{border-color:transparent}
+ html:root[data-tocco][data-chiara] #barra-tocco button.att{background:var(--barra);border-color:transparent;color:var(--barra-t);box-shadow:none}
+ html:root[data-tocco][data-chiara] #rotella{background:var(--card);border:1px solid var(--bordo-card);box-shadow:var(--rilievo);color:var(--testo)}
+ html:root[data-tocco][data-chiara] .cz-stanza{background:var(--card);border:1px solid var(--bordo-card);box-shadow:var(--rilievo)}
+ html:root[data-tocco][data-chiara="porcellana"] .cz-stanza{border-color:transparent;box-shadow:3px 3px 8px #cbd2dc,-3px -3px 8px #fff}
+ html:root[data-tocco][data-chiara] .cz-griglia{padding:4px}
+ html:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale{flex-basis:40%}
+ html:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale{justify-content:safe center}
+ html.basso:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale .capo .muto,html.basso:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale .azioni>.stato-d.no{display:none}
+ html.basso:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale .capo{min-height:28px;flex:none}
+ html:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale .manopola{max-width:min(100%,calc(var(--alto,720px)*.48))}
+ /* monitor in verticale: il quadrante non deve spingere fuori le altre stanze */
+ @media (orientation:portrait){html:root[data-tocco][data-chiara]:not([data-app]) #zone.cz>.zona.centrale .manopola{max-width:min(100%,400px)}}
+ html:root[data-tocco][data-chiara="sole"] .cz-stanza{border-width:3px}
+ html:root[data-tocco][data-chiara] .cz-stanza.scalda{background:#fdeadb;border-color:#f0a060}
+ html:root[data-tocco][data-chiara="sole"] .cz-stanza.scalda{background:#fff;border-color:#e07a00}
+ html:root[data-tocco][data-chiara] .cz-stato.ko{color:#c4173a}
+ html:root[data-tocco][data-chiara] .stato-d.si{background:#d3efd9;color:#0d5c26} html:root[data-tocco][data-chiara] .stato-d.no{background:#e9edf3;color:#3d4756}
+ html:root[data-tocco][data-chiara] .stato-d.ko{background:#fbdde2;color:#9b1030} html:root[data-tocco][data-chiara] .stato-d.allerta{background:#fde3c4;color:#8a3d00}
 /* i disegni */
  .manopola.q text{fill:var(--testo);font-weight:600} .manopola.q text.q-t{fill:var(--testo)} .manopola.q text.q-m{fill:var(--muto2)}
  .manopola.q text.q-a{fill:var(--caldo)} .manopola.q text.q-b{fill:#fff} .manopola.q text.q-l{fill:#ffb12b} .manopola.q text.q-g{fill:#ffc857}
@@ -14231,10 +14302,17 @@ const arco = (da, a) => "M "+punto(da)+" A 120 120 0 "+(a-da>180?1:0)+" 1 "+punt
 const tinta = t => "hsl("+Math.round(210 - (Math.min(24,Math.max(15,t))-15)/9*190)+" 85% 50%)";   // dal blu all'arancio
 
 // ------- stili del termostato (Impostazioni → Aspetto): cambia solo il disegno, i comandi sono quelli di sempre
-const STILI_TERMO = [["attuale","Attuale"],["iride","Iride del rapace"],["sfera","Sfera liquida"],["colonna","Colonna di calore"],
+const STILI_TERMO = [["attuale","Attuale"],["porcellana","Porcellana"],["arco","Grande arco"],["ghiera","Ghiera a tacche"],["sole","Sole"],["termometri","Termometri"],
+  ["iride","Iride del rapace"],["sfera","Sfera liquida"],["colonna","Colonna di calore"],
   ["cifra","Cifra gigante"],["giornata","La giornata"],["righello","Righello"],["quadrante","Quadrante"],["minimal","Minimal"]];
-const stileTermo = () => {const d = document.documentElement.dataset, s = d.termo; return !("termoFermo" in d) && STILI_TERMO.some(x=>x[0]===s) ? s : "attuale"};
-const classeTermo = () => stileTermo()==="attuale" ? "" : " st st-"+stileTermo();
+const stileTermo = () => {const s = document.documentElement.dataset.termo; return STILI_TERMO.some(x=>x[0]===s) ? s : "attuale"};
+const classiStile = k => k==="attuale" ? "" : " st st-"+k+(TERMO_CHIARI.includes(k)?" st-chiaro":"");
+const classeTermo = () => classiStile(stileTermo());
+// su app e touchscreen uno stile chiaro schiarisce tutta la pagina del termostato (non le altre)
+function segnaChiara(){
+  const d = document.documentElement.dataset, k = stileTermo();
+  if(pagina==="termostato" && TERMO_CHIARI.includes(k)) d.chiara = k; else delete d.chiara;
+}
 let nDisegno = 0;                       // ogni disegno ha le sue sfumature: i nomi non si devono ripetere
 
 const caldo = z => !!(z.fiamma || z.scalda);
@@ -14553,7 +14631,122 @@ function disegnoMinimal(z, attiva){
   return {s:s, centro:centro, sotto:sotto, mostra(v){valore.textContent = gradi(v)}};
 }
 
-const DISEGNI_TERMO = {attuale:disegnoClassico, iride:disegnoIride, sfera:disegnoSfera, colonna:disegnoColonna, cifra:disegnoCifra,
+// ------- i cinque stili chiari: scheda bianca e, su app e touchscreen, tutta la pagina del termostato
+const TERMO_CHIARI = ["porcellana","arco","ghiera","sole","termometri"];
+const gradiInteri = v => Math.round(v*10)%10 ? gradi(v) : Math.round(v)+"°";
+const centroChiaro = () => {const c = el("div","","ch-centro"), b = el("b"); c.append(el("span","impostata"), b); return {c:c, b:b}};
+function fiammella(s, x, y, alta, colore){
+  const k = alta/30;
+  s.append(SVG("path",{d:"M12 0C13 6 21 9 21 18a9 9 0 0 1-18 0C3 13 6 10 8 8c0 4 2 5 3 5C9 8 10 3 12 0Z",fill:colore,transform:"translate("+x+","+y+") scale("+k+")"}));
+}
+const misurata = z => z.temp===null || z.temp===undefined ? "--" : gradi(z.temp);
+
+function disegnoPorcellana(z, attiva){
+  const s = tela(300, z), a0 = 135, a1 = 405, r = 114;
+  s.append(SVG("circle",{cx:150,cy:150,r:134,class:"q-porcellana"}),
+    SVG("path",{d:arcoR(150,150,r,a0,a1),fill:"none",stroke:"#d6dce6","stroke-width":13,"stroke-linecap":"round"}));
+  const pieno = SVG("path",{fill:"none",stroke:"#e8701f","stroke-width":13,"stroke-linecap":"round"}); s.append(pieno);
+  if(z.temp!==null){const [x,y] = polare(150,150,r,giro(z.temp)); s.append(SVG("circle",{cx:x,cy:y,r:4.5,fill:"#1f2937"}))}
+  const pomello = SVG("circle",{r:13,fill:"#fff",stroke:"#e8701f","stroke-width":5,class:"pomello"}); if(attiva) s.append(pomello);
+  scritta(s,150,136,misurata(z),"q-t").style.cssText = "font-size:68px;font-weight:300;letter-spacing:-2px";
+  const riga = scritta(s,150,171,"","q-m"); riga.style.cssText = "font-size:18px";
+  const voluta = SVG("tspan",{}); voluta.style.cssText = "fill:#a8430c;font-weight:800"; riga.append("impostata ", voluta);
+  if(umidScritta(z)) scritta(s,150,196,"umidità "+umidScritta(z),"q-m").style.fontSize = "15px";
+  if(z.fiamma){
+    s.append(SVG("rect",{x:96,y:209,width:108,height:28,rx:14,fill:"#e8701f"}));
+    fiammella(s,108,214,19,"#201004");
+    const t = scritta(s,160,228,"Scalda","q-b"); t.style.cssText = "font-size:15px;font-weight:800;fill:#201004";
+  }
+  return {s:s, mostra(v){
+      const a = giro(v), [x,y] = polare(150,150,r,a);
+      pieno.setAttribute("d", a>a0 ? arcoR(150,150,r,a0,a) : ""); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y);
+      voluta.textContent = gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,polare(150,150,r,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
+}
+
+function disegnoArco(z, attiva){
+  const s = tela(200, z), r = 126, cy = 150, ang = t => 180+(Math.min(30,Math.max(5,t))-5)/25*180;
+  s.append(SVG("path",{d:arcoR(150,cy,r,180,360),fill:"none",stroke:"#e9ebef","stroke-width":22,"stroke-linecap":"round"}));
+  const pieno = SVG("path",{fill:"none",stroke:"#e8590c","stroke-width":22,"stroke-linecap":"round"}); s.append(pieno);
+  if(z.temp!==null){const [x,y] = polare(150,cy,r,ang(z.temp)); s.append(SVG("circle",{cx:x,cy:y,r:5,fill:"#14213d",stroke:"#fff","stroke-width":1.5}))}
+  const pomello = SVG("circle",{r:16,fill:"#fff",stroke:"#e8590c","stroke-width":6,class:"pomello"}); if(attiva) s.append(pomello);
+  scritta(s,150,136,misurata(z),"q-t").style.cssText = "font-size:66px;font-weight:300;letter-spacing:-2px";
+  if(umidScritta(z)) scritta(s,150,163,"umidità "+umidScritta(z),"q-m").style.fontSize = "15px";
+  if(z.fiamma){
+    fiammella(s,56,177,18,"#c2440a");
+    scritta(s,162,192,"Riscaldamento acceso","q-m").style.cssText = "font-size:15px;font-weight:800;fill:#b23f07";
+  }
+  const m = centroChiaro();
+  return {s:s, centro:m.c, mostra(v){
+      const a = ang(v), [x,y] = polare(150,cy,r,a);
+      pieno.setAttribute("d", a>180 ? arcoR(150,cy,r,180,a) : ""); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y);
+      m.b.textContent = gradiInteri(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,polare(150,cy,r,ang(v))),
+    leggi:(x,y) => y>cy ? (x<150 ? 5 : 30) : 5+(Math.atan2(y-cy,x-150)*180/Math.PI+180)/180*25};
+}
+
+function disegnoGhiera(z, attiva){
+  const s = tela(296, z), tacche = [];
+  for(let i=0;i<=100;i++){
+    const l = SVG("line",{"stroke-linecap":"round"}); tacche.push(l); s.append(l);
+  }
+  const pomello = SVG("circle",{r:10,fill:"#fff",stroke:"#d9480f","stroke-width":4,class:"pomello"}); if(attiva) s.append(pomello);
+  scritta(s,150,94,"adesso","q-m").style.fontSize = "15px";
+  scritta(s,150,150,misurata(z),"q-t").style.cssText = "font-size:62px;font-weight:300;letter-spacing:-2px";
+  s.append(SVG("rect",{x:70,y:166,width:160,height:32,rx:16,fill:"#c2410c"}));
+  const voluta = scritta(s,150,188,"","q-b"); voluta.style.cssText = "font-size:17px;font-weight:800";
+  if(umidScritta(z)) scritta(s,150,222,"umidità "+umidScritta(z),"q-m").style.fontSize = "14px";
+  if(z.fiamma) fiammella(s,139,236,28,"#d9480f");
+  return {s:s, mostra(v){
+      const ora = z.temp===null ? v : z.temp;
+      tacche.forEach((l,i)=>{
+        const t = 5+i/4, a = 135+i*2.7;
+        const scalda = t>=ora-.1 && t<=v && v>ora, sopra = t>v && t<=ora+.1 && ora>v, fatta = t<=Math.min(ora,v);
+        const [x0,y0] = polare(150,150,scalda?112:124,a), [x1,y1] = polare(150,150,scalda?146:140,a);
+        l.setAttribute("x1",x0); l.setAttribute("y1",y0); l.setAttribute("x2",x1); l.setAttribute("y2",y1);
+        l.setAttribute("stroke", scalda?"#d9480f":fatta?"#0f2747":sopra?"#7389a8":"#c3ccd9"); l.setAttribute("stroke-width", scalda?3.6:2.6);
+      });
+      const [x,y] = polare(150,150,132,giro(v)); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y);
+      voluta.textContent = "impostata "+gradi(v);
+    },
+    presa:(x,y,v) => sulPunto(x,y,polare(150,150,132,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
+}
+
+function disegnoSole(z, attiva){
+  const s = tela(300, z), acceso = caldo(z);
+  s.append(SVG("circle",{cx:150,cy:150,r:148,fill:acceso?"#ffe3ae":"#eaf0f8"}), SVG("circle",{cx:150,cy:150,r:128,fill:acceso?"#ffb02e":"#d3dfee"}));
+  const scuro = e => {e.style.fill = "#241705"; return e};
+  if(z.fiamma) fiammella(s,139,42,30,"#8a2c00");
+  scuro(scritta(s,150,96,"adesso","q-t")).style.fontSize = "16px";
+  scuro(scritta(s,150,178,misurata(z),"q-t")).style.cssText = "fill:#241705;font-size:82px;font-weight:300;letter-spacing:-3px";
+  const stato = scuro(scritta(s,150,212,"","q-t")); stato.style.fontSize = "18px";
+  if(umidScritta(z)) scuro(scritta(s,150,238,"umidità "+umidScritta(z),"q-t")).style.cssText = "fill:#241705;font-size:15px;font-weight:500";
+  const m = centroChiaro();
+  return {s:s, centro:m.c, mostra(v){
+      stato.textContent = z.fiamma ? "si scalda fino a "+gradiInteri(v) : z.scalda ? "in attesa di scaldare" : "riscaldamento spento";
+      m.b.textContent = gradiInteri(v);
+    }};
+}
+
+function disegnoTermometri(z, attiva){
+  const s = tela(310, z), basso = 254, alta = 192, yy = t => basso-(Math.min(30,Math.max(5,t))-5)/25*alta, acceso = caldo(z);
+  scritta(s,150,46,misurata(z),"q-t").style.cssText = "font-size:50px;font-weight:300;letter-spacing:-1px";
+  s.append(SVG("rect",{x:122,y:basso-alta,width:56,height:alta,rx:28,fill:"#eaeff4"}));
+  if(z.temp!==null){const h = Math.max(56, basso-yy(z.temp)); s.append(SVG("rect",{x:122,y:basso-h,width:56,height:h,rx:28,fill:acceso?"#e8590c":"#0f8a7e"}))}
+  const linea = SVG("line",{x1:96,x2:204,stroke:"#10243e","stroke-width":8,"stroke-linecap":"round",class:"pomello"}); if(attiva) s.append(linea);
+  const stato = scritta(s,150,282,"","q-m"); stato.style.cssText = "font-size:17px;font-weight:800;fill:"+(acceso?"#b23f07":"#0b6b61");
+  if(umidScritta(z)) scritta(s,150,304,"umidità "+umidScritta(z),"q-m").style.fontSize = "14px";
+  return {s:s, mostra(v){
+      linea.setAttribute("y1",yy(v)); linea.setAttribute("y2",yy(v));
+      stato.textContent = z.fiamma ? "scalda fino a "+gradiInteri(v) : z.scalda ? "in attesa, "+gradiInteri(v) : "a posto, "+gradiInteri(v);
+    },
+    presa:(x,y,v) => x>=84 && x<=216 && Math.abs(y-yy(v))<=26, leggi:(x,y) => 5+(basso-y)/alta*25};
+}
+
+const DISEGNI_TERMO = {attuale:disegnoClassico, porcellana:disegnoPorcellana, arco:disegnoArco, ghiera:disegnoGhiera, sole:disegnoSole, termometri:disegnoTermometri,
+  iride:disegnoIride, sfera:disegnoSfera, colonna:disegnoColonna, cifra:disegnoCifra,
   giornata:disegnoGiornata, righello:disegnoRighello, quadrante:disegnoQuadrante, minimal:disegnoMinimal};
 
 function manopola(z, quale){
@@ -14790,6 +14983,7 @@ function adattaCentrale(l){
 }
 
 function elencoZone(){
+  segnaChiara();
   const t = dati.termostato, testa = $("#generale"), l = $("#zone"); if(!testa || !l) return;
   if(dito || sfoglia.mossa || Object.keys(daMandare).length || document.querySelector("#zone .gira, #generale .gira")) return;    // non ridisegnare sotto il dito
   const g = el("div","","riquadro generale barra"); g.style.marginTop = "0";
@@ -16008,7 +16202,7 @@ const PAGINE_DI = {gweb:"web", gapp:"app", gtouch:"monitor"};
 const CHIAVI = {
   web:{tema:"tema", schede:"schede", termo:"termo"},
   app:{tema:"app_tema", schede:"app_schede", termo:"app_termo", stile_tasti:"app_stile_tasti", stile_centrale:"app_stile_centrale", riposo:"riposo_app"},
-  monitor:{tema:"monitor_tema", schede:"monitor_schede", colonne:"monitor_colonne", stile_tasti:"stile_tasti", stile_centrale:"stile_centrale", riposo:"riposo_monitor", stile_allarme:"stile_allarme"}};
+  monitor:{tema:"monitor_tema", termo:"monitor_termo", schede:"monitor_schede", colonne:"monitor_colonne", stile_tasti:"stile_tasti", stile_centrale:"stile_centrale", riposo:"riposo_monitor", stile_allarme:"stile_allarme"}};
 const sceltaDi = (per, voce) => tutteLeScelte()[CHIAVI[per][voce]];
 async function scegli(per, voce, valore){
   const chiave = CHIAVI[per][voce];
@@ -16058,10 +16252,11 @@ function sceltaGraficaTermostato(per){
   const prova = {id:"prova", nome:"prova", temp:18.4, umidita:48, obiettivo:21, scalda:true, fiamma:true, segue:true, attuatori:[], modo:"programma",
     giorno:[[0,17],[390,21],[510,18],[1020,21],[1350,17]], storico:[[0,16.8],[360,16.1],[540,19.5],[840,17.8]]};
   const g = scelteCon(per, "termo", STILI_TERMO, inUso, "stili-termo", chiave => {
-    const a = el("div","","anteprima-termo"+(chiave==="attuale"?"":" zona st st-"+chiave)); a.append(manopola(prova, chiave)); return a;
+    const a = el("div","","anteprima-termo"+(chiave==="attuale"?"":" zona"+classiStile(chiave))); a.append(manopola(prova, chiave)); return a;
   });
   for(const b of g.children) b.classList.add("stile-termo");
-  return [titoletto("Grafica","del termostato"), spiegazione("Cambia solo il disegno delle schede: comandi e orari restano gli stessi."), g];
+  return [titoletto("Grafica","del termostato"), spiegazione(per==="web" ? "Cambia solo il disegno delle schede: comandi e orari restano gli stessi."
+    : "Comandi e orari restano gli stessi. Con Porcellana, Grande arco, Ghiera, Sole e Termometri diventa chiara tutta la pagina del termostato."), g];
 }
 // le anteprime dell'allarme si disegnano dopo che sono in pagina
 function sceltaGraficaAllarme(per){
@@ -16094,6 +16289,7 @@ function paginaDi(per){
   let dopo = null;
   if(per==="web") pezzi.push(...sceltaForma(per), ...sceltaGraficaTermostato(per));
   else{
+    if(per==="monitor") pezzi.push(...sceltaGraficaTermostato(per));
     if(per==="monitor"){const a = sceltaGraficaAllarme(per); pezzi.push(...a.pezzi); dopo = a.disegna}
     pezzi.push(...sceltaGraficaTasti(per));
     if(per==="app") pezzi.push(...sceltaGraficaTermostato(per), ...sceltaForma(per));
@@ -17611,6 +17807,7 @@ function paginaWizard(){
 
 function disegna(){
   menuAttivo();
+  segnaChiara();
   if(PAGINE[pagina]) $("#titolo").textContent = PAGINE[pagina][1];
   if(pagina==="wizard"){ $("#titolo").textContent = "Configurazione guidata"; paginaWizard(); return }
   if(pagina==="impostazioni"){ paginaImpostazioni(); return }
@@ -17943,7 +18140,7 @@ def sul_monitor(testo, richiesta):
         return con_scelte_app(testo).replace("</body></html>", APP_PANNELLO + "</body></html>")
     if not di_schermo(richiesta):
         return testo
-    return stile_di_sempre(con_tema_monitor(testo)).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>")
+    return con_tema_monitor(testo).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>")
 
 
 
