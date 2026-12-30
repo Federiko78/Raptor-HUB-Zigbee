@@ -88,6 +88,51 @@ def riavvia_schermo():
     chiudi_schermo(lambda riga: riga.startswith(b"/usr/bin/cage"))
 
 
+# il tocco del DSI si gira a parte (lo fa l'aiutante di sistema): stesse cifre nello script abilita-sistema.sh
+REGOLE_TOCCO = Path("/etc/udev/rules.d/91-casahub-tocco.rules")
+MATRICI_TOCCO = {0: "1 0 0 0 1 0", 90: "0 -1 1 1 0 0", 180: "-1 0 1 0 -1 1", 270: "0 1 0 -1 0 1"}
+blocco_tocco = threading.Lock()
+
+
+def tocco_da_girare(scelte, regole=None):
+    """I gradi da dare al tocco, se la regola in uso dice altro; None se e gia a posto."""
+    giro = giro_schermo(scelte)
+    try:
+        testo = (regole or REGOLE_TOCCO).read_text(encoding="utf-8")
+    except OSError:
+        testo = ""
+    return None if f'ENV{{LIBINPUT_CALIBRATION_MATRIX}}="{MATRICI_TOCCO[giro]}"' in testo else giro
+
+
+def allinea_tocco():
+    """Gira il tocco del monitor DSI come l'immagine. Vero se ha cambiato qualcosa."""
+    with blocco_tocco:
+        if not REGOLE_DSI.exists() or not aiutante_aggiornato(8):
+            return False
+        giro = tocco_da_girare(conf_schermo())
+        if giro is None:
+            return False
+        sistema("tocco", str(giro))
+        return True
+
+
+def segui_tocco():
+    """Anche dopo che si e lanciato abilita-sistema.sh, il tocco si mette a posto da solo."""
+    while True:
+        try:
+            allinea_tocco()
+        except Exception as e:
+            print("Tocco del monitor DSI:", getattr(e, "detail", e), flush=True)
+        time.sleep(20)
+
+
+def prova_tocco():
+    try:
+        allinea_tocco()
+    except Exception as e:
+        print("Tocco del monitor DSI:", getattr(e, "detail", e), flush=True)
+
+
 def gira_dal_vivo(scelte, radice=Path("/run/user")):
     """Gira il monitor DSI con lo schermo acceso, senza chiudere "cage": spegnere e riaccendere il pannello puo bloccare la Raspberry."""
     attrezzo = shutil.which("wlr-randr")
@@ -126,6 +171,8 @@ def scelte_file(programma):
 def mouse_scelto(programma):
     x = scelte_file(programma)
     uscita = (x.get("uscite") or {}).get(x.get("uscita", "hdmi")) or {}
+    if x.get("uscita") == "dsi" and not uscita.get("freccia_scelta"):
+        return False
     return uscita.get("mouse", x.get("mouse", True)) is not False
 
 
@@ -632,9 +679,6 @@ def esegui_schermo():
     except OSError:
         modello = ""
     comando = comando_browser(programma, modello)
-    # prima il monitor, poi il tocco: nell'ordine di serie "cage" vede il tocco quando il monitor non c'e ancora,
-    # non glielo aggancia, e con l'immagine girata il dito finisce altrove
-    os.environ.setdefault("WLR_BACKENDS", "drm,libinput")
     try:
         # la freccia che "cage" tiene ferma al centro diventa invisibile; il browser usa la sua, solo quando muovi il mouse
         os.environ.update(XCURSOR_PATH=str(prepara_utente_schermo(Path.home())), XCURSOR_THEME="casahub-vuoto")
@@ -1290,10 +1334,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.40"
+VERSIONE = "0.2.41"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.41", [
+        ("corretto", "Monitor DSI girato: ora gira davvero anche il tocco. Serve una volta sola rilanciare abilita-sistema.sh (la scheda Uscita DSI te lo ricorda)."),
+        ("corretto", "Monitor DSI: nella sua scheda c'è la scelta Mouse, e di partenza è «Solo touch», senza freccia sullo schermo."),
+    ]),
     ("0.2.40", [
         ("nuovo", "Termostato in Centralizzato, su app e touchscreen: il termostato di Casa e accanto le altre stanze con temperatura, umidità e fiammella. Tre disposizioni: Riquadri, Elenco, Casa in alto (Impostazioni, Aspetto, Modalità centrale)."),
         ("nuovo", "Screensaver in Centralizzato: la temperatura di Casa al centro e le stanze piccole. Grafiche Casa grande, Anello e, sul touchscreen, Orologio e Casa; in Aspetto si sceglie anche «Come prima»."),
@@ -8040,6 +8088,8 @@ def conf_schermo():
         u["ordine"] = [p for p in dict.fromkeys(u["ordine"]) if p in PAGINE_MONITOR]
         u["ordine"] += [p for p in PAGINE_MONITOR if p not in u["ordine"]]
         u["sezioni"] = [p for p in u["ordine"] if p in u["sezioni"]] or u["ordine"][:1]
+    if not uscite["dsi"].get("freccia_scelta"):     # fino alla 0.2.40 sul DSI non si poteva scegliere: senza freccia
+        uscite["dsi"]["mouse"] = False
     conf["uscite"] = uscite
     if conf["uscita"] not in uscite:
         conf["uscita"] = "hdmi"
@@ -8467,6 +8517,7 @@ def api_schermo_impostazioni():
             "risoluzione": f"{schermo_visto['l']}×{schermo_visto['a']}" if vivo else "",
             "comando": f"sudo python3 {shlex.quote(str(PROGRAMMA))} --installa-schermo",
             "dsi": {"monitor": monitor_dsi(), "touch": touch_collegato(dsi=True), "preparato": dsi_preparato(),
+                    "aiutante": aiutante_aggiornato(8),
                     "comando": f"sudo python3 {shlex.quote(str(PROGRAMMA))} --installa-schermo --dsi"}}
 
 
@@ -8597,6 +8648,7 @@ def api_salva_schermo(c: ConfSchermo, x_casa: str = Header(default="")):
             raise HTTPException(400, "scelta non valida")
         u["scorri"] = c.scorri
     if quale == "dsi":
+        u["freccia_scelta"] = True
         if c.verso not in (None, "verticale", "orizzontale") or c.luce is not None and not 10 <= c.luce <= 100:
             raise HTTPException(400, "scelta non valida")
         u.update({k: v for k, v in (("verso", c.verso), ("capovolto", c.capovolto), ("luce", c.luce)) if v is not None})
@@ -8622,6 +8674,7 @@ def api_salva_schermo(c: ConfSchermo, x_casa: str = Header(default="")):
             threading.Timer(1, gira_o_riavvia, [nuovo]).start()
     if riavvio:                        # prima si risponde a chi ha salvato
         threading.Timer(2, riavvia_schermo).start()
+    threading.Timer(1.5, prova_tocco).start()
     return {"ok": True, "riavvio": riavvio}
 
 
@@ -16954,15 +17007,19 @@ function moduloSchermo(v){
       verso = aTasti([["verticale","Verticale"],["orizzontale","Orizzontale"]], u.verso, pulisci); verso.classList.add("uv-verso");
       for(const [i,b] of [...verso.children].entries()) b.prepend(el("i","",i?"uv-largo":"uv-alto"));
       capovolto = leva("Capovolto (gira di 180°)", u.capovolto, pulisci);
-      sinistra.append(riquadro("Come è montato", verso, capovolto));
+      const montato = riquadro("Come è montato", verso, capovolto);
+      if(v.dsi && !v.dsi.aiutante) montato.append(el("div","Perché giri anche il tocco, una volta sola rilancia le funzioni di sistema: in PuTTY scrivi","muto uv-nota"),
+        el("pre","cd /home/admin && sudo bash abilita-sistema.sh"));
+      const comandoT = montato.querySelector("pre"); if(comandoT) comandoT.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+      sinistra.append(montato);
     }
 
     // ---- scritte, comandi, scorrimento, luminosita
     const grandezza = aTasti([["auto","Automatica"],["1","Normale"],["1.25","Grande"],["1.5","Molto grande"],["1.75","Enorme"],["2","Doppia"]], u.grandezza, pulisci);
-    const mouse = q==="hdmi" ? aTasti([["1","Insieme al touch"],["0","Solo touch"]], u.mouse===false?"0":"1", pulisci) : null;
+    const mouse = aTasti([["1","Insieme al touch"],["0","Solo touch"]], u.mouse===false?"0":"1", pulisci);
     const scorri = aTasti([["animato","Animato"],["subito","Senza animazione"],["spento","Spento"]], u.scorri, pulisci);
     const cose_ = [el("div","Grandezza di scritte e tasti","muto uv-titolino"), grandezza];
-    if(mouse) cose_.push(el("div","Mouse","muto uv-titolino"), mouse);
+    cose_.push(el("div","Mouse","muto uv-titolino"), mouse);
     cose_.push(el("div","Scorrimento col dito fra le schede","muto uv-titolino"), scorri,
       el("div","Se sulla Raspberry 3 va a scatti, usa Senza animazione: la pagina cambia di colpo.","muto uv-nota"));
     let luce = null;
@@ -17000,7 +17057,7 @@ function moduloSchermo(v){
       }
       const scelta = {uscita:q, attivo:usa.su, ordine:[...cose.children].map(x=>x.dataset.voce_),
         sezioni:[...cose.children].filter(x=>x.classList.contains("su")).map(x=>x.dataset.voce_),
-        grandezza:grandezza.valore, mouse:mouse ? mouse.valore==="1" : u.mouse, scorri:scorri.valore};
+        grandezza:grandezza.valore, mouse:mouse.valore==="1", scorri:scorri.valore};
       if(q==="dsi") Object.assign(scelta, {verso:verso.valore, capovolto:capovolto.su, luce:Number(luce.value)});
       const r = await invia("/api/schermo/impostazioni", scelta), j = await r.json().catch(()=>({}));
       if(!r.ok){avvisa("Uscita video", typeof j.detail==="string"?j.detail:"Dati non validi"); return}
@@ -17730,6 +17787,7 @@ if __name__ == "__main__":
     threading.Thread(target=segui_allarmi, daemon=True).start()
     threading.Thread(target=segui_allarme, daemon=True).start()
     threading.Thread(target=segui_termostato, daemon=True).start()
+    threading.Thread(target=segui_tocco, daemon=True).start()
     try:
         avvia_connessioni()      # subito, con gli indirizzi gia noti
     except Exception as e:

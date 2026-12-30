@@ -1,6 +1,6 @@
 #!/bin/bash
-# Raptor Hub: permette al pannello di cambiare rete, ora e server NTP, di spegnere e riavviare il Raspberry, di usare il suo Wi-Fi per gli Shelly nuovi, di fare il backup su chiavetta USB e di gestire la VPN
-# Tailscale. Si lancia una volta:
+# Raptor Hub: permette al pannello di cambiare rete, ora e server NTP, di spegnere e riavviare il Raspberry, di usare il suo Wi-Fi per gli Shelly nuovi, di fare il backup su chiavetta USB, di girare il tocco del monitor DSI e di
+# gestire la VPN Tailscale. Si lancia una volta:
 #   cd ~/Raptor-Hub && sudo bash abilita-sistema.sh
 set -e
 if [ "$(id -u)" != 0 ] || [ -z "$SUDO_USER" ] || [ "$SUDO_USER" = root ]; then
@@ -19,7 +19,7 @@ CONF_NTP = Path("/etc/systemd/timesyncd.conf.d/casahub.conf")
 QUESTO = "/usr/local/sbin/casahub-sistema"
 CAMPI = ("ipv4.method", "ipv4.addresses", "ipv4.gateway", "ipv4.dns")
 SECONDI = 180
-VERSIONE_AIUTANTE = 7
+VERSIONE_AIUTANTE = 8
 OGNI = ("15", "30", "60", "360")       # minuti fra due sincronizzazioni
 
 
@@ -225,6 +225,34 @@ def usb_leggi(nome):
     con_chiavetta(False, fai)
 
 
+REGOLE_TOCCO = Path("/etc/udev/rules.d/91-casahub-tocco.rules")
+INGRESSI = Path("/sys/class/input")
+# la matrice di libinput per ogni giro dell'immagine (gli stessi gradi di "wlr-randr --transform")
+MATRICI_TOCCO = {"0": "1 0 0 0 1 0", "90": "0 -1 1 1 0 0", "180": "-1 0 1 0 -1 1", "270": "0 1 0 -1 0 1"}
+TOCCHI_DSI = ("Goodix", "ft5x06")
+
+
+def gira_tocco(giro):
+    """Scrive la regola del tocco del monitor DSI e fa rileggere il dispositivo, senza riavviare."""
+    if giro not in MATRICI_TOCCO:
+        sys.exit("giro non valido")
+    REGOLE_TOCCO.parent.mkdir(parents=True, exist_ok=True)
+    REGOLE_TOCCO.write_text("# Raptor Hub: il tocco del monitor DSI girato come l'immagine\n" + "".join(
+        f'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{{name}}=="*{nome}*", '
+        f'ENV{{LIBINPUT_CALIBRATION_MATRIX}}="{MATRICI_TOCCO[giro]}", ENV{{WL_OUTPUT}}=""\n' for nome in TOCCHI_DSI))
+    REGOLE_TOCCO.chmod(0o644)
+    esegui("udevadm", "control", "--reload")
+    for evento in sorted(INGRESSI.glob("event*")):
+        try:
+            nome = (evento / "device" / "name").read_text()
+        except OSError:
+            continue
+        if any(t in nome for t in TOCCHI_DSI):
+            for azione in ("remove", "add"):          # tolto e rimesso: lo schermo rilegge la regola
+                esegui("udevadm", "trigger", f"--action={azione}", str(evento), obbligatorio=False)
+                esegui("udevadm", "settle", obbligatorio=False)
+
+
 def main(argomenti):
     if not argomenti:
         sys.exit("manca il comando")
@@ -310,6 +338,8 @@ def main(argomenti):
         usb_elenca()
     elif comando in ("zigbee-ferma", "zigbee-avvia") and not a:
         esegui("systemctl", "stop" if comando == "zigbee-ferma" else "start", "zigbee2mqtt")
+    elif comando == "tocco" and len(a) == 1:
+        gira_tocco(a[0])
     elif comando == "ora-sincronizza":
         esegui("systemctl", "restart", "systemd-timesyncd")
     elif comando == "zona":
