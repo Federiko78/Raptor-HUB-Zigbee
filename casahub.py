@@ -228,7 +228,7 @@ def imposta_luce(percento, cartella=None):
     for d in (cartella or CARTELLA_LUCE).glob("*"):
         try:
             massimo = int((d / "max_brightness").read_text())
-            (d / "brightness").write_text(str(max(1, round(massimo * percento / 100))))
+            (d / "brightness").write_text(str(max(1, round(massimo * percento / 100)) if percento else 0))
             fatto = True
         except (OSError, ValueError):
             pass
@@ -1334,10 +1334,18 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.42"
+VERSIONE = "0.2.43"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.43", [
+        ("migliorato", "Impostazioni riordinate: Pannello web, App e Touchscreen hanno ognuno la sua pagina, con tema e grafiche solo suoi."),
+        ("nuovo", "App e touchscreen possono avere screensaver diversi: cosa si vede, stanze, temperature, foto e schermo nero di notte."),
+        ("migliorato", "Icone, voci del menu e grandezza dei caratteri, che valgono per tutti, stanno in Icone e caratteri."),
+        ("corretto", "Cambiando il tema del monitor non cambia più anche quello dell'app."),
+        ("nuovo", "Touchscreen: lo schermo si può spegnere dopo un tempo a scelta senza tocchi, da 1 minuto a 1 ora. Un tocco lo riaccende sul menu."),
+        ("migliorato", "Sul monitor DSI, quando lo schermo è spento, si spegne anche la retroilluminazione, pure di notte."),
+    ]),
     ("0.2.42", [
         ("corretto", "Screensaver: se il riscaldamento è acceso, da programma, a mano o dal monitor, il tasto dice «Tocca per spegnere». Prima diceva «Tocca per scaldare» anche mentre scaldava."),
         ("migliorato", "«Tocca per spegnere» spegne e resta spento finché non lo riaccendi, dallo screensaver o dal termostato. Sotto il tasto compare «programma fermo»."),
@@ -1560,6 +1568,13 @@ SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in (*TIPI_APERTURA
                   "stile_centrale": ("riquadri", "elenco", "alto"), "riposo_app": ("casa", "anello", "prima"), "riposo_monitor": ("prima", "casa", "anello", "orologio"),
                   # disegno dell'allarme: solo sul touchscreen della Raspberry
                   "stile_allarme": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal")}
+# Dalla 0.2.43 ognuno ha le sue: le voci senza prefisso sono del pannello web (stile_tasti, stile_centrale e stile_allarme
+# del touchscreen), "app_" dell'app. Da quale voce parte chi aggiorna:
+EREDITATE = {"app_tema": "tema", "app_colonne": "colonne", "app_grafico": "grafico", "app_schede": "schede", "app_termo": "termo",
+             "app_stile_tasti": "stile_tasti", "app_stile_centrale": "stile_centrale", "monitor_schede": "schede"}
+SCELTE_ASPETTO.update({nuova: SCELTE_ASPETTO[da] for nuova, da in EREDITATE.items()})
+# dello screensaver l'app ha la sua copia di queste
+PROPRIE_APP = ("saver", "sensori", "nomi", "foto_ogni", "foto_ora", "foto_temp", "notte", "dalle", "alle", "stanze", "tocco")
 FILE_STORICO_TEMP = CARTELLA / "temperature.json"   # le temperature di oggi, un punto ogni dieci minuti
 PASSO_STORICO = 10         # minuti
 FILE_TERMOSTATO = CARTELLA / "termostato.json"   # stanze, fasce orarie e rele del riscaldamento
@@ -5724,7 +5739,7 @@ def da_dentro(richiesta):
 
 
 SCHERMO_LEGGE = ("/schermo", "/api/schermo", "/api/schermo/occhio.png", "/api/stato", "/api/allarme", "/api/energia")
-SCHERMO_COMANDA = re.compile(r"/api/allarme/(inserisci|disinserisci|escludi)|/api/termostato/(generale|casa|copia|zona/[^/]+(/orari)?)|/api/schermo/(grafico|tocco)|/api/comando|/api/dispositivi/[^/]+/impostazioni")
+SCHERMO_COMANDA = re.compile(r"/api/allarme/(inserisci|disinserisci|escludi)|/api/termostato/(generale|casa|copia|zona/[^/]+(/orari)?)|/api/schermo/(grafico|tocco|luce)|/api/comando|/api/dispositivi/[^/]+/impostazioni")
 
 
 def permesso_allo_schermo(metodo, percorso):
@@ -5781,13 +5796,35 @@ def nome_pannello():
 
 def aspetto():
     salvato = leggi_json(FILE_ASPETTO, {})
-    return {voce: salvato.get(voce) if salvato.get(voce) in validi else validi[0]
-            for voce, validi in SCELTE_ASPETTO.items()}
+    esito = {voce: salvato.get(voce) if salvato.get(voce) in validi else validi[0]
+             for voce, validi in SCELTE_ASPETTO.items()}
+    mancanti = [v for v in EREDITATE if salvato.get(v) not in SCELTE_ASPETTO[v]]
+    if mancanti:
+        schermo = leggi_json(FILE_SCHERMO, {})
+        for nuova in mancanti:
+            da = EREDITATE[nuova]
+            esito[nuova] = esito[da]
+            # tema, righe e grafico l'app li prendeva da quelli del monitor
+            if da in ("tema", "colonne", "grafico") and schermo.get(da) in SCELTE_ASPETTO[da]:
+                esito[nuova] = schermo[da]
+    return esito
+
+
+def separa_scelte():
+    """Chi aggiorna parte da quello che vedeva: si scrive una volta, poi cambiare uno non tocca gli altri."""
+    with blocco:
+        salvato = leggi_json(FILE_ASPETTO, {})
+        if any(v not in salvato for v in EREDITATE):
+            FILE_ASPETTO.write_text(json.dumps(aspetto(), indent=2), encoding="utf-8")
+        schermo = leggi_json(FILE_SCHERMO, {})
+        if schermo.get("tema") not in SCELTE_ASPETTO["tema"] or "app" not in schermo:
+            conf = conf_schermo()
+            FILE_SCHERMO.write_text(json.dumps(dict(conf, orologio=True, tema=tema_monitor(conf))), encoding="utf-8")
 
 
 # "aspetto" non si puo nascondere: e li che si riaccendono le altre voci
 VOCI_NASCONDIBILI = ("casa", "sensori", "luci", "prese", "fancoil", "valvole", "energia", "scenari", "automazioni", "termostato", "allarme",
-                     "gateway", "z2m", "impostazioni", "rete", "vpn", "dataora", "notifiche", "schermo", "audio", "sistema", "registro",
+                     "gateway", "z2m", "impostazioni", "rete", "vpn", "dataora", "notifiche", "gweb", "gapp", "gtouch", "schermo", "audio", "sistema", "registro",
                      "manutenzione")
 
 
@@ -5801,6 +5838,13 @@ def ordine_menu():
     return [v for v in salvato if v == "aspetto" or v in VOCI_NASCONDIBILI]
 
 
+def tutte_le_scelte():
+    """Quelle di tutti, per le pagine Pannello web, App e Touchscreen."""
+    esito = aspetto()
+    esito.update(monitor_tema=tema_monitor(), monitor_colonne=colonne_monitor())
+    return esito
+
+
 def vesti(testo):
     """Inserisce versione e nome nella pagina; l'ultima parola del nome va in giallo."""
     nome = nome_pannello()
@@ -5809,7 +5853,8 @@ def vesti(testo):
     attributi = " ".join(f'data-{voce}="{valore}"' for voce, valore in aspetto().items())
     if FILE_ASPETTO.exists():
         attributi += " data-salvato"
-    attributi += f' data-nascoste="{" ".join(voci_nascoste())}" data-ordine="{" ".join(ordine_menu())}" data-tema-monitor="{tema_monitor()}" data-colonne-monitor="{colonne_monitor()}"'
+    attributi += f' data-nascoste="{" ".join(voci_nascoste())}" data-ordine="{" ".join(ordine_menu())}"'
+    attributi += f' data-scelte="{html.escape(json.dumps(tutte_le_scelte()))}"'
     testo = testo.replace('<html lang="it">', f'<html lang="it" {attributi}>')
     return (testo.replace("__VERSIONE__", VERSIONE).replace("__LOGO__", logo)
             .replace("__NOME__", html.escape(nome)))
@@ -5849,6 +5894,7 @@ def api_aspetto(g: Gusto, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
     if g.valore not in SCELTE_ASPETTO.get(g.voce, ()):
         raise HTTPException(400, "scelta non valida")
+    separa_scelte()
     with blocco:
         dati = dict(aspetto(), **{g.voce: g.valore})
         FILE_ASPETTO.write_text(json.dumps(dati, indent=2), encoding="utf-8")
@@ -8078,12 +8124,13 @@ SCHERMO_BASE = {"attivo": False, "sezioni": ["termostato", "allarme", "energia"]
                 "saver": "orologio", "sensori": [], "nomi": {}, "foto_ogni": 30, "foto_ora": True, "foto_temp": False,
                 "tema": "", "grafico": "", "colonne": "4",
                 "uscita": "hdmi", "uscite": {}, "scorri": "subito", "suono": True, "click": 1, "volume": 70, "audio": "jack",
-                "stanze": None, "tocco": {}, "tenuto": True}      # tenuto: sul touchscreen si tiene premuto; stanze None = tutte, fino al massimo; "" = come il pannello, finche non se ne sceglie uno per il monitor
+                "stanze": None, "tocco": {}, "tenuto": True, "spegni_dopo": 0}      # tenuto: sul touchscreen si tiene premuto; stanze None = tutte, fino al massimo; "" = come il pannello, finche non se ne sceglie uno per il monitor
 SCREENSAVER = ("nero", "orologio", "temperature", "foto", "termostati")
 STANZE_SALVASCHERMO = 6
 AZIONI_TOCCO = ("scalda", "scenario", "niente")
 MINUTI_TOCCO = (30, 60, 120, 0)            # 0 = fino al prossimo cambio del programma
 FOTO_OGNI = (10, 30, 60, 300, 900)
+SPEGNI_DOPO = (0, 60, 300, 600, 900, 1800, 3600)       # secondi senza tocchi; 0 = mai
 FOTO_MASSIME, FOTO_PESO = 150, 3_000_000
 CARTELLA_FOTO = CARTELLA / "foto"             # le immagini della cornice: non entrano nel backup
 NOME_FOTO = re.compile("[0-9a-f]{16}[.]jpg")
@@ -8109,6 +8156,7 @@ def conf_schermo():
     if conf["uscita"] not in uscite:
         conf["uscita"] = "hdmi"
     conf.update({k: uscite[conf["uscita"]][k] for k in PER_USCITA})      # in cima: quelle dell'uscita in uso
+    conf["app"] = {k: (salvate.get("app") or {}).get(k, conf[k]) for k in PROPRIE_APP}
     return conf
 
 
@@ -8137,15 +8185,26 @@ def colonne_monitor(conf=None):
     return scelto if scelto in SCELTE_ASPETTO["colonne"] else "4"
 
 
+def con_valori(testo, valori):
+    for voce, valore in valori.items():
+        testo = re.sub(r'(<html [^>]*? data-%s=")[a-z0-9_]*(")' % voce, lambda m: m[1] + valore + m[2], testo, count=1)
+    return testo
+
+
 def con_tema_monitor(testo):
-    """Sulle pagine mostrate dal monitor vale il suo tema, non quello scelto per telefono e computer."""
-    testo = testo.replace('<html lang="it" ', f'<html lang="it" data-tema-pannello="{aspetto()["tema"]}" ', 1)
-    testo = re.sub(r'(<html [^>]*? data-tema=")[a-z]+(")', lambda m: m[1] + tema_monitor() + m[2], testo, count=1)
+    """Sulle pagine mostrate dal monitor valgono le scelte del touchscreen."""
+    valori = {"tema": tema_monitor(), "colonne": colonne_monitor(), "schede": aspetto()["monitor_schede"]}
     grafico = conf_schermo()["grafico"]        # lo stile del grafico scelto toccando il monitor
     if grafico in SCELTE_ASPETTO["grafico"]:
-        testo = re.sub(r'(<html [^>]*? data-grafico=")[a-z]+(")', lambda m: m[1] + grafico + m[2], testo, count=1)
-    testo = re.sub(r'(<html [^>]*? data-colonne=")\d+(")', lambda m: m[1] + colonne_monitor() + m[2], testo, count=1)
-    return testo
+        valori["grafico"] = grafico
+    return con_valori(testo, valori).replace('<html lang="it" ', '<html lang="it" data-chi="monitor" ', 1)
+
+
+def con_scelte_app(testo):
+    """Le pagine mostrate dall'app Android."""
+    a = aspetto()
+    valori = {voce: a["app_" + voce] for voce in ("tema", "colonne", "schede", "termo", "stile_tasti", "stile_centrale", "grafico")}
+    return con_valori(testo, valori).replace('<html lang="it" ', '<html lang="it" data-chi="app" ', 1)
 
 
 def stile_di_sempre(testo):
@@ -8157,7 +8216,8 @@ def stile_di_sempre(testo):
 def pagina_schermo_touch(richiesta: Request = None):
     """Il pannello come lo vede il monitor: solo termostato, energia e allarme, con tasti da dito."""
     app_ = da_app(richiesta)
-    testo = con_tema_monitor(vesti(PAGINA)).replace('<html lang="it" ', '<html lang="it" data-tocco data-app="%s" ' % VERSIONE if app_ else '<html lang="it" data-tocco ', 1)
+    testo = (con_scelte_app if app_ else con_tema_monitor)(vesti(PAGINA))
+    testo = testo.replace('<html lang="it" ', '<html lang="it" data-tocco data-app="%s" ' % VERSIONE if app_ else '<html lang="it" data-tocco ', 1)
     if not app_:
         testo = stile_di_sempre(testo)
     extra = SCHERMO_EXTRA.replace("__CARATTERE__", CARATTERE_MONITOR) + (APP_SCHERMO if app_ else "")
@@ -8292,10 +8352,12 @@ class UnTocco(BaseModel):
 
 
 @app.post("/api/schermo/tocco")
-def api_tocco_stanza(x: UnTocco, x_casa: str = Header(default="")):
+def api_tocco_stanza(x: UnTocco, x_casa: str = Header(default=""), richiesta: Request = None):
     """Il dito su una stanza dello screensaver: solo le stanze mostrate, e solo cio che e stato scelto per loro."""
     controlla_origine(x_casa)
     conf = conf_schermo()
+    if da_app(richiesta):
+        conf = dict(conf, **conf["app"])
     with blocco:
         carta = next((c for c in carte_scelte(conf, carte_stanze()) if c["id"] == x.id), None)
     if not carta:
@@ -8304,7 +8366,7 @@ def api_tocco_stanza(x: UnTocco, x_casa: str = Header(default="")):
     if cosa["azione"] == "scenario":
         s = cosa["scenario"]
         if not s:
-            raise HTTPException(400, "Scegli lo scenario in Aspetto e screensaver")
+            raise HTTPException(400, "Scegli lo scenario nelle impostazioni dello screensaver")
         try:
             r = apri_cloud().cloudrequest(f"/v1.0/homes/{s['casa']}/scenes/{s['id']}/trigger", action="POST")
             controlla_risposta(r)
@@ -8347,6 +8409,20 @@ def api_tocco_stanza(x: UnTocco, x_casa: str = Header(default="")):
     return {"ok": True, "stanze": stanze_monitor(conf)}
 
 
+class LuceSchermo(BaseModel):
+    accesa: bool
+
+
+@app.post("/api/schermo/luce")
+def api_schermo_luce(x: LuceSchermo, x_casa: str = Header(default=""), richiesta: Request = None):
+    """Il monitor dice quando va a nero: sul DSI si spegne anche la retroilluminazione, il tocco resta attivo."""
+    controlla_origine(x_casa)
+    conf = conf_schermo()
+    if da_app(richiesta) or conf["uscita"] != "dsi":
+        return {"ok": True, "fatto": False}
+    return {"ok": True, "fatto": imposta_luce(conf["uscite"]["dsi"]["luce"] if x.accesa else 0)}
+
+
 class SceltaTocco(BaseModel):
     azione: str
     gradi: float = 21
@@ -8368,7 +8444,9 @@ class Screensaver(BaseModel):
     alle: str = "07:00"
     stanze: list[str] | None = None             # se manca restano quelle di prima
     tenuto: bool | None = None                  # sul touchscreen si esce tenendo premuto
+    spegni_dopo: int | None = None              # secondi senza tocchi dopo cui il touchscreen si spegne
     tocco: dict[str, SceltaTocco] | None = None  # solo le stanze cambiate
+    per: str = "monitor"                        # "monitor" il touchscreen, "app" l'app
 
 
 class UnaFoto(BaseModel):
@@ -8376,8 +8454,10 @@ class UnaFoto(BaseModel):
 
 
 @app.get("/api/screensaver")
-def api_screensaver():
+def api_screensaver(per: str = "monitor"):
     conf = conf_schermo()
+    if per == "app":
+        conf = dict(conf, **conf["app"])
     with blocco:
         carte = carte_stanze()
         scelte = [c["id"] for c in carte_scelte(conf, carte)]
@@ -8403,9 +8483,16 @@ def api_salva_screensaver(x: Screensaver, x_casa: str = Header(default="")):
     for scelta in (x.tocco or {}).values():
         if scelta.azione not in AZIONI_TOCCO or scelta.minuti not in MINUTI_TOCCO or not 5 <= scelta.gradi <= 30:
             raise HTTPException(400, "scelta non valida")
+    if x.per not in ("monitor", "app"):
+        raise HTTPException(400, "scelta non valida")
+    if x.spegni_dopo is not None and x.spegni_dopo not in SPEGNI_DOPO:
+        raise HTTPException(400, "scelta non valida")
+    separa_scelte()
     with blocco:
-        stanze = conf_schermo()["stanze"] if x.stanze is None else list(dict.fromkeys(x.stanze))
-        tocco = dict(conf_schermo()["tocco"])
+        tutto = conf_schermo()
+        prima_ = dict(tutto, **tutto["app"]) if x.per == "app" else tutto
+        stanze = prima_["stanze"] if x.stanze is None else list(dict.fromkeys(x.stanze))
+        tocco = dict(prima_["tocco"])
         for ident, scelta in (x.tocco or {}).items():
             prima = (tocco.get(ident) or {}).get("scenario")
             trovato = next((s for s in scenari_tuya if s["id"] == scelta.scenario), None)
@@ -8413,13 +8500,17 @@ def api_salva_screensaver(x: Screensaver, x_casa: str = Header(default="")):
                 else prima if prima and prima["id"] == scelta.scenario else None
             tocco[ident] = {"azione": scelta.azione, "gradi": round(scelta.gradi * 2) / 2, "minuti": scelta.minuti, "scenario": scenario}
         sensori = [k for k in dict.fromkeys(x.sensori) if k in dispositivi]
-        nomi = conf_schermo()["nomi"] if x.nomi is None else {
+        nomi = prima_["nomi"] if x.nomi is None else {
             k: " ".join(v.split())[:30] for k, v in x.nomi.items() if k in dispositivi and v.strip()}
-    FILE_SCHERMO.write_text(json.dumps(dict(conf_schermo(), orologio=True, fermo=x.fermo, secondi=min(900, max(10, x.secondi)),
-                                            saver=x.saver, sensori=sensori, nomi=nomi, foto_ogni=x.foto_ogni, foto_ora=x.foto_ora,
-                                            foto_temp=x.foto_temp, notte=x.notte, dalle=x.dalle, alle=x.alle,
-                                            stanze=stanze, tocco=tocco,
-                                            tenuto=conf_schermo()["tenuto"] if x.tenuto is None else x.tenuto)), encoding="utf-8")
+        nuove = dict(saver=x.saver, sensori=sensori, nomi=nomi, foto_ogni=x.foto_ogni, foto_ora=x.foto_ora, foto_temp=x.foto_temp,
+                     notte=x.notte, dalle=x.dalle, alle=x.alle, stanze=stanze, tocco=tocco)
+        if x.per == "app":
+            tutto["app"] = nuove
+        else:
+            tutto.update(nuove, fermo=x.fermo, secondi=min(900, max(10, x.secondi)),
+                         tenuto=tutto["tenuto"] if x.tenuto is None else x.tenuto,
+                         spegni_dopo=tutto["spegni_dopo"] if x.spegni_dopo is None else x.spegni_dopo)
+        FILE_SCHERMO.write_text(json.dumps(dict(tutto, orologio=True)), encoding="utf-8")
     return {"ok": True}
 
 
@@ -8460,6 +8551,9 @@ def api_foto(nome: str):
 
 def conf_app(conf, richiesta):
     """Sull'app non contano le scelte fatte per il monitor collegato alla Raspberry: sempre acceso, tutte le schede."""
+    conf = dict(conf, **conf["app"])
+    del conf["app"]
+    conf["spegni_dopo"] = 0                     # nell'app lo schermo lo spegne il telefono
     conf = dict(conf, attivo=True, sezioni=list(conf["ordine"]), grandezza="auto", scorri="animato", mouse=True)
     if "RaptorSaver" in richiesta.headers.get("user-agent", ""):
         conf["fermo"] = "orologio"
@@ -8481,9 +8575,12 @@ def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
     with allarme_blocco:
         fase = leggi_allarme()["stato"]["fase"]
     saver = conf["saver"] if conf["fermo"] == "orologio" else ""
+    a_, app_ = aspetto(), da_app(richiesta)
+    del_suo = lambda voce: a_[("app_" if app_ else "") + voce]
     return {"conf": conf, "versione": VERSIONE, "sistema": in_arresto, "notte": di_notte(conf, adesso), "urgente": fase in ("entrata", "allarme"),
-            "tema": tema_monitor(conf), "colonne": colonne_monitor(conf), "termo": aspetto()["termo"], "stile_tasti": aspetto()["stile_tasti"], "stile_allarme": aspetto()["stile_allarme"],
-            "stile_centrale": aspetto()["stile_centrale"], "riposo": aspetto()["riposo_app" if da_app(richiesta) else "riposo_monitor"],
+            "tema": a_["app_tema"] if app_ else tema_monitor(conf), "colonne": a_["app_colonne"] if app_ else colonne_monitor(conf),
+            "termo": del_suo("termo"), "stile_tasti": del_suo("stile_tasti"), "stile_allarme": a_["stile_allarme"],
+            "stile_centrale": del_suo("stile_centrale"), "riposo": a_["riposo_app" if app_ else "riposo_monitor"],
             "centrale": riposo_centrale() if saver == "termostati" else None,
             "foto": elenco_foto() if saver == "foto" else [],
             "temperature": temperature_scelte(conf) if saver == "temperature" or saver == "foto" and conf["foto_temp"] else [],
@@ -8545,7 +8642,7 @@ class ConfSchermo(BaseModel):
     attivo: bool
     sezioni: list[str]
     ordine: list[str] | None = None    # in che ordine stanno i tasti sul monitor; se manca resta com'e
-    fermo: str | None = None           # fermo, secondi e notte si scelgono in Aspetto e screensaver: se mancano restano
+    fermo: str | None = None           # fermo, secondi e notte si scelgono con lo screensaver: se mancano restano
     secondi: int | None = None
     grandezza: str = "auto"
     mouse: bool = True
@@ -8597,7 +8694,9 @@ def api_schermo_tema(x: TemaMonitor, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
     if x.tema not in SCELTE_ASPETTO["tema"]:
         raise HTTPException(400, "scelta non valida")
-    FILE_SCHERMO.write_text(json.dumps(dict(conf_schermo(), orologio=True, tema=x.tema)), encoding="utf-8")
+    separa_scelte()
+    with blocco:
+        FILE_SCHERMO.write_text(json.dumps(dict(conf_schermo(), orologio=True, tema=x.tema)), encoding="utf-8")
     return {"ok": True}
 
 
@@ -8610,6 +8709,7 @@ def api_schermo_colonne(x: ColonneMonitor, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
     if x.colonne not in SCELTE_ASPETTO["colonne"]:
         raise HTTPException(400, "scelta non valida")
+    separa_scelte()
     with blocco:
         FILE_SCHERMO.write_text(json.dumps(dict(conf_schermo(), orologio=True, colonne=x.colonne)), encoding="utf-8")
     return {"ok": True}
@@ -8625,6 +8725,7 @@ def api_schermo_grafico(x: GraficoMonitor, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
     if x.grafico not in SCELTE_ASPETTO["grafico"]:
         raise HTTPException(400, "scelta non valida")
+    separa_scelte()
     with blocco:
         FILE_SCHERMO.write_text(json.dumps(dict(conf_schermo(), orologio=True, grafico=x.grafico)), encoding="utf-8")
     return {"ok": True}
@@ -9699,6 +9800,10 @@ SCHERMO_EXTRA = r"""<style>
     addEventListener("resize", ()=>{clearTimeout(dopoGiro); dopoGiro = setTimeout(()=>{if((innerHeight>innerWidth)!==eraAlto) location.reload()}, 800)});
   }
   let conf = null, versione = null, ultimoTocco = Date.now(), ultimoGiro = Date.now(), sveglio = 0, urgente = false, ricaricato = new Date().getDate();
+  // se la pagina si ricarica a schermo spento (la ripulita della notte) resta spento
+  const eraSpento = (()=>{try{return sessionStorage.getItem("casa-spento")==="1"}catch(e){return false}})();
+  let ultimoContatto = eraSpento ? 0 : Date.now(), lucePrima = null;
+  if(eraSpento) ultimoTocco = 0;
   const icone = {termostato:()=>{const s = el("span"); s.innerHTML = TERMOMETRO; return s}, energia:()=>{const s = el("span"); s.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>'; return s},
     allarme:()=>disegnoAllarme("chiuso",28),
     luci:()=>{const s = el("span"); s.innerHTML = LAMPADINA; return s}, prese:()=>{const s = el("span"); s.innerHTML = POWER; return s}};
@@ -9894,6 +9999,14 @@ SCHERMO_EXTRA = r"""<style>
     addEventListener(tipo, topo, {capture:true, passive:false});
   // il primo tocco sul salvaschermo lo toglie soltanto: non preme quello che c'e sotto
   for(const tipo of ["pointerdown","scroll","touchmove"]) addEventListener(tipo, e=>{if(e.target!==riposo && !riposo.contains(e.target) && e.target!==buio) ultimoTocco = Date.now()}, {capture:true, passive:true});
+  // per lo spegnimento conta ogni dito, anche sui tasti dello screensaver; sul nero ci pensa il suo tocco
+  addEventListener("pointerdown", e=>{if(e.target!==buio) ultimoContatto = Date.now()}, {capture:true, passive:true});
+  const luce = accesa => {
+    if(document.documentElement.hasAttribute("data-app") || accesa===lucePrima) return;
+    lucePrima = accesa;
+    try{sessionStorage.setItem("casa-spento", accesa ? "" : "1")}catch(e){}
+    invia("/api/schermo/luce",{accesa:accesa}).catch(()=>{lucePrima = null});
+  };
   const risveglia = () => {
     ultimoTocco = Date.now(); riposo.hidden = true;
     if(ripasso && conf){ripasso = 0; mostra(conf.sezioni[0])}       // svegliato durante il ripasso: subito la prima scheda
@@ -9930,7 +10043,10 @@ SCHERMO_EXTRA = r"""<style>
     addEventListener("click", e=>{if(Date.now()<fermaClick){e.preventDefault(); e.stopImmediatePropagation()}}, {capture:true});
     addEventListener("pointerdown", ()=>{if(!entrato) fermaClick = 0}, {capture:true, passive:true});
   }
-  buio.onclick = () => {if(conf && conf.attivo){sveglio = Date.now(); ultimoTocco = Date.now(); buio.hidden = true}};
+  buio.onclick = () => {
+    if(!conf || !conf.attivo) return;
+    sveglio = Date.now(); ultimoTocco = ultimoContatto = Date.now(); buio.hidden = true; luce(true);
+  };
   let notte = false, ripasso = 0, ripassato = 0;
   const ripassa = async () => {
     if(ripasso || !conf || conf.scorri!=="animato" || conf.sezioni.length<2) return;
@@ -9951,8 +10067,13 @@ SCHERMO_EXTRA = r"""<style>
   const regola = () => {
     if(!conf) return;
     const fermo = (Date.now()-ultimoTocco)/1000;
-    const spento = !conf.attivo ? true : urgente ? false : notte && fermo>60;
+    if(urgente) ultimoContatto = Date.now();          // dopo un allarme resta acceso per il tempo scelto
+    const dorme = conf.spegni_dopo>0 && Date.now()-ultimoContatto>=conf.spegni_dopo*1000;
+    const spento = !conf.attivo ? true : urgente ? false : dorme || notte && fermo>60;
+    // spento per il tempo scelto: al risveglio si trova il menu, non una finestra rimasta aperta
+    if(dorme && !urgente && buio.hidden){chiudiFinestre(); if(conf.fermo!=="resta") mostra(conf.sezioni[0])}
     buio.hidden = !spento;
+    luce(!(spento && conf.attivo));
     buio.textContent = conf.attivo ? "" : "Schermo spento dal pannello";
     if(urgente || spento || conf.fermo!=="orologio") riposo.hidden = true;
     if(spento || urgente) return;
@@ -12121,6 +12242,7 @@ details.al-tendina.al-gruppo[open],details.al-tendina.al-modo[open]{padding-bott
   html[data-app] #zone .manopola.q-minimal .frecce{margin:2px auto 0;padding:6px;max-width:260px}
   html[data-app] #zone .manopola .min-caselle{display:none}
  }
+.per-chi{font-weight:600}
 /* le anteprime in Aspetto */
  .temi.stili-termo{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
  [class*="al-st-"]{--st-pan:#0a0f1c;--orlo:#38466b;--riga:rgba(255,113,132,.1);--riga-o:rgba(255,113,132,.3);--tasto:#0a0f1c;--sens:#0a0f1c;--scr:#eef3fd;--piano:#9fb0d4}
@@ -12428,11 +12550,11 @@ function disegnoDi(d, lato){
 const disegnino = dentro => '<svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true">'+dentro+'</svg>';
 const TERMOMETRO = disegnino(tratto("M24 38V12a8 8 0 0 1 16 0v26a14 14 0 1 1-16 0Z",5)+'<circle cx="32" cy="49" r="7" fill="currentColor"/>'+tratto("M32 45V24",5));
 const SENSORE = disegnino('<circle cx="32" cy="32" r="7" fill="currentColor"/>'+tratto("M20 44a17 17 0 0 1 0-24M44 20a17 17 0 0 1 0 24M11 53a30 30 0 0 1 0-42M53 11a30 30 0 0 1 0 42",5));
-const PAGINE = {casa:["Dashboard","Dashboard"],sensori:["Sensori","Sensori"],luci:["Luci","Luci"],prese:["Prese","Prese"],fancoil:["Fancoil","Fancoil"],valvole:["Valvole","Valvole"],energia:["Energia","Energia"],scenari:["Scenari","Scenari"],automazioni:["Automazioni","Automazioni"],termostato:["Termostato","Termostato"],allarme:["Allarme","Sistema di allarme"],gateway:["Gateway","Gateway"],impostazioni:["Generali","Impostazioni generali"],rete:["Rete","Rete"],vpn:["VPN","VPN · accesso da fuori casa"],dataora:["Data e ora","Data e ora"],notifiche:["Notifiche","Notifiche"],aspetto:["Aspetto e screensaver","Aspetto"],schermo:["Uscita video","Uscita video"],audio:["Audio","Audio"],sistema:["Sistema","Stato del sistema"],registro:["Registro","Registro degli eventi"],manutenzione:["Manutenzione","Manutenzione"]};
+const PAGINE = {casa:["Dashboard","Dashboard"],sensori:["Sensori","Sensori"],luci:["Luci","Luci"],prese:["Prese","Prese"],fancoil:["Fancoil","Fancoil"],valvole:["Valvole","Valvole"],energia:["Energia","Energia"],scenari:["Scenari","Scenari"],automazioni:["Automazioni","Automazioni"],termostato:["Termostato","Termostato"],allarme:["Allarme","Sistema di allarme"],gateway:["Gateway","Gateway"],impostazioni:["Generali","Impostazioni generali"],rete:["Rete","Rete"],vpn:["VPN","VPN · accesso da fuori casa"],dataora:["Data e ora","Data e ora"],notifiche:["Notifiche","Notifiche"],gweb:["Pannello web","Pannello web"],gapp:["App","App"],gtouch:["Touchscreen","Touchscreen"],aspetto:["Icone e caratteri","Icone e caratteri"],schermo:["Uscita video","Uscita video"],audio:["Audio","Audio"],sistema:["Sistema","Stato del sistema"],registro:["Registro","Registro degli eventi"],manutenzione:["Manutenzione","Manutenzione"]};
 //__CLICK__
 let pagina = "casa", dati = null;
 
-const IMPOSTA = ["impostazioni","rete","vpn","dataora","notifiche","aspetto","schermo","audio","sistema","registro","manutenzione"];   // le voci del sottomenu
+const IMPOSTA = ["impostazioni","rete","vpn","dataora","notifiche","gweb","gapp","gtouch","aspetto","schermo","audio","sistema","registro","manutenzione"];   // le voci del sottomenu
 let sottoAperto = false;
 function menuAttivo(){
   $("main").classList.toggle("guida", pagina==="wizard");
@@ -12589,12 +12711,17 @@ function riquadroVociMenu(){
   return radice;
 }
 
+const CHI_SONO = document.documentElement.dataset.chi || "web";      // web, app o monitor
+const tutteLeScelte = () => {try{return JSON.parse(document.documentElement.dataset.scelte||"{}")}catch(e){return {}}};
+function ricorda(chiave, valore){const t = tutteLeScelte(); t[chiave] = valore; document.documentElement.dataset.scelte = JSON.stringify(t)}
 function salvaAspetto(voce, valore){
-  // il monitor non ha password: il suo stile del grafico si salva a parte, gli altri aspetti si scelgono da fuori
-  if("tocco" in document.documentElement.dataset && voce!=="stile_allarme"){   // questo vale solo sul monitor: si sceglie anche li
-    if(voce==="grafico") invia("/api/schermo/grafico",{grafico:valore}).catch(()=>{});
-    return;
+  const d = document.documentElement.dataset;
+  // il grafico scelto guardando i consumi vale per l'apparecchio che si ha in mano
+  if(voce==="grafico"){
+    if(CHI_SONO==="monitor"){invia("/api/schermo/grafico",{grafico:valore}).catch(()=>{}); return}
+    if(CHI_SONO==="app") voce = "app_grafico";
   }
+  if("tocco" in d && voce!=="stile_allarme" && voce!=="app_grafico") return;      // lo schermo non ha password
   invia("/api/aspetto",{voce:voce, valore:valore}).then(r=>{if(!r.ok) avvisa("Non salvato","La scelta vale solo fino alla ricarica della pagina.")});
 }
 // chi aveva gia scelto nel browser (versioni precedenti) non perde la scelta
@@ -12750,7 +12877,7 @@ function sceltaIcona(d, finestrella_){
       box.append(che);
     }
     box.append(disegnini());
-    if(d.icona) box.append(bottone("Usa quella scelta in Aspetto","",async()=>{if(await chiedi("/api/icona",{id:d.id, n:0},"Icona")) await fatto()}));
+    if(d.icona) box.append(bottone("Usa quella scelta per tutti","",async()=>{if(await chiedi("/api/icona",{id:d.id, n:0},"Icona")) await fatto()}));
   };
   ridisegna();
   return box;
@@ -13767,7 +13894,7 @@ function paginaTermostato(){
   elencoZone();
 }
 
-// sopra le stanze: aggiungi, rimuovi e quante schede per riga (il monitor lo sceglie in Aspetto)
+// sopra le stanze: aggiungi, rimuovi e quante schede per riga (il monitor lo sceglie in Touchscreen)
 function barraStanze(){
   const b = el("div"); b.id = "barra-stanze";
   const nuova = bottone("+ Aggiungi stanza","giallo",()=>apriZona(null)); nuova.id = "aggiungi-stanza";
@@ -13775,8 +13902,9 @@ function barraStanze(){
   const righe = el("div","","per-riga");
   righe.append(el("span","Schede per riga","muto"), sceltaColonne(document.documentElement.dataset.colonne || "4", v=>{
     const d = document.documentElement.dataset; d.colonne = v;
-    // dentro il pannello aperto dal monitor vale la scelta del monitor
-    if("temaPannello" in d){d.colonneMonitor = v; invia("/api/schermo/colonne",{colonne:v}).catch(()=>{})} else salvaAspetto("colonne",v);
+    // ognuno ha la sua: monitor, app o pannello web
+    const chiave = {web:"colonne", app:"app_colonne", monitor:"monitor_colonne"}[CHI_SONO]; ricorda(chiave, v);
+    if(CHI_SONO==="monitor") invia("/api/schermo/colonne",{colonne:v}).catch(()=>{}); else salvaAspetto(chiave,v);
   }));
   b.append(nuova, via, righe);
   return b;
@@ -15684,13 +15812,14 @@ function elencoRegole(){
 }
 
 // ------- screensaver del touchscreen: ogni scelta si salva subito, come il resto di Aspetto
-function riquadroScreensaver(){
-  const box = el("div"); box.id = "salvaschermo"; box.append(el("div","Controllo...","riquadro"));
+function riquadroScreensaver(per){
+  const box = el("div"); box.id = "salvaschermo"; box.dataset.per = per; box.append(el("div","Controllo...","riquadro"));
   caricaScreensaver(box); return box;
 }
 async function caricaScreensaver(box){
+  const per = box.dataset.per, nellApp = per==="app";
   let v;
-  try{const r = await fetch("/api/screensaver"); if(!r.ok) throw 0; v = await r.json()}
+  try{const r = await fetch("/api/screensaver?per="+per); if(!r.ok) throw 0; v = await r.json()}
   catch(e){box.replaceChildren(el("div","Non riesco a leggere le impostazioni dello screensaver.","riquadro")); return}
   const c = v.conf, r = el("div","","riquadro");
   const esito = el("div","","muto"); esito.setAttribute("aria-live","polite");
@@ -15702,6 +15831,8 @@ async function caricaScreensaver(box){
   const [lOra, conOra] = spunta("Ora e giorno sopra le foto", c.foto_ora), [lGradi, conGradi] = spunta("Temperature sopra le foto", c.foto_temp);
   const [lNotte, notte] = spunta("Schermo nero di notte", c.notte);
   const [lTenuto, tenuto] = spunta("Touchscreen: per uscire dallo screensaver tieni premuto", c.tenuto);
+  const spegni = scelte([0,60,300,600,900,1800,3600].map(n=>[String(n), n ? (n===3600 ? "1 ora" : n===60 ? "1 minuto" : n/60+" minuti") : "Mai"]));
+  spegni.value = String(c.spegni_dopo||0);
   const orario = valore => {const i = el("input"); i.type = "time"; i.value = valore; return i};
   const dalle = orario(c.dalle), alle = orario(c.alle);
   let saver = c.saver;
@@ -15783,11 +15914,12 @@ async function caricaScreensaver(box){
   const salva = async () => {
     const scelti = inOrdine().map(x=>x[0]);
     const nomi = Object.fromEntries(sensori.filter(x=>x[3].value.trim()).map(x=>[x[0],x[3].value]));
-    const risposta = await invia("/api/screensaver",{fermo:fermo.value, secondi:Number(secondi.value), saver:saver, sensori:scelti, nomi:nomi, foto_ogni:Number(ogni.value),
+    const risposta = await invia("/api/screensaver",{per:per, fermo:fermo.value, secondi:Number(secondi.value), saver:saver, sensori:scelti, nomi:nomi, foto_ogni:Number(ogni.value),
       foto_ora:conOra.checked, foto_temp:conGradi.checked, notte:notte.checked, dalle:dalle.value||"23:00", alle:alle.value||"07:00",
-      stanze: ordineToccato && !v.centralizzato ? stanzeInOrdine() : null, tocco: cambiate, tenuto: tenuto.checked});
+      stanze: ordineToccato && !v.centralizzato ? stanzeInOrdine() : null, tocco: cambiate, tenuto: tenuto.checked,
+      spegni_dopo: Number(spegni.value)});
     if(!risposta.ok){const j = await risposta.json().catch(()=>({})); esito.textContent = typeof j.detail==="string" ? j.detail : "Non salvato"; return}
-    esito.textContent = "Salvato. Lo schermo si aggiorna in pochi secondi.";
+    esito.textContent = nellApp ? "Salvato. L'app si aggiorna in pochi secondi." : "Salvato. Lo schermo si aggiorna in pochi secondi.";
   };
   const gruppo = (...x) => {const g = el("div","","associa-lista"); g.append(...x); return g};
   const campi = (...x) => {const g = el("div","","modulo"); g.append(...x); return g};
@@ -15831,18 +15963,21 @@ async function caricaScreensaver(box){
     carica.disabled = false; file.value = "";
     stato.textContent = errore || (fatte===1 ? "1 foto caricata." : fatte+" foto caricate.");
   };
-  const cornice = blocco("Le foto della cornice", conta, griglia, carica, file, stato, campi(campo("Cambia foto ogni",ogni)), gruppo(lOra, lGradi));
+  const cornice = blocco("Le foto della cornice", el("div","Le foto sono le stesse per app e touchscreen: se ne elimini una sparisce da tutti e due.","muto sv-come"), conta, griglia, carica, file, stato, campi(campo("Cambia foto ogni",ogni)), gruppo(lOra, lGradi));
   const attesa = campi(campo("Cosa fa",fermo), campo("Dopo quanto tempo",secondi));
   const notturno = campi(campo("Nero dalle",dalle), campo("Alle",alle));
+  const spegnimento = el("div"); spegnimento.id = "spegni-schermo";
+  spegnimento.append(campi(campo("Spegni lo schermo dopo",spegni)), el("div","Conta dall'ultimo tocco, e un tocco lo riaccende sul menu. Sul monitor DSI si spegne la retroilluminazione; su un monitor HDMI diventa nero ma resta illuminato.","muto sv-come"));
   const leStanze = blocco("Le stanze sullo schermo (al massimo "+v.massime_stanze+")",
     el("div", !stanze.length ? "Non ci sono ancora sensori di temperatura." : v.centralizzato ? "Il termostato è in Centralizzato: sullo schermo c'è la sola scheda Casa."
       : "Spunta quelle da mostrare e trascina le tre lineette per l'ordine. Toccando una stanza si accende, toccandola di nuovo si spegne.","muto sv-come"), elencoStanze);
   const mostra = () => {
-    const sv = fermo.value==="orologio";
+    const sv = nellApp || fermo.value==="orologio";
+    attesa.hidden = nellApp;
     leStanze.hidden = !sv || saver!=="termostati";
     for(const x of stanze){x[1].disabled = v.centralizzato; x[3].style.visibility = x[1].checked && !v.centralizzato ? "" : "hidden"}
     secondi.parentElement.hidden = fermo.value==="resta";
-    lTenuto.parentElement.hidden = !sv;
+    lTenuto.parentElement.hidden = !sv || nellApp;
     cosa.hidden = !sv; cornice.hidden = !sv || saver!=="foto";
     quali.hidden = !sv || !(saver==="temperature" || saver==="foto" && conGradi.checked);
     notturno.hidden = !notte.checked;
@@ -15850,10 +15985,11 @@ async function caricaScreensaver(box){
     for(const [k,b] of Object.entries(bottoni)){b.classList.toggle("att",k===saver); b.setAttribute("aria-pressed",k===saver)}
   };
   r.onchange = e => {if(e.target===file) return; mostra(); salva()};
-  r.append(el("h3","Quando nessuno tocca lo schermo"), attesa, gruppo(lTenuto), cosa, cornice, quali, leStanze, gruppo(lNotte), notturno, esito);
+  r.append(el("h3", nellApp ? "Quando l'app fa da screensaver" : "Quando nessuno tocca lo schermo"),
+    ...(nellApp ? [el("div","Vale quando l'app è lo screensaver del telefono o del tablet.","muto sv-come")] : []), attesa, gruppo(lTenuto), ...(nellApp ? [] : [spegnimento]), cosa, cornice, quali, leStanze, gruppo(lNotte), notturno, esito);
   mostra(); disegnaFoto();
   box.replaceChildren(r);
-  if(!v.installato) box.prepend(el("p","Vale per il monitor touch collegato alla Raspberry (Impostazioni, Uscita video).","muto"));
+  if(!v.installato && !nellApp) box.prepend(el("p","Serve un monitor touch collegato a Raptor Hub (Impostazioni, Uscita video).","muto"));
 }
 // la foto si rimpicciolisce qui, prima di spedirla: la Raspberry non deve faticare
 async function rimpicciolisci(f){
@@ -15867,99 +16003,117 @@ async function rimpicciolisci(f){
   const g = tela.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0,0,tela.width,tela.height); g.drawImage(img,0,0,tela.width,tela.height);
   return new Promise((ok,no)=>tela.toBlob(b=>b?ok(b):no(new Error("foto")),"image/jpeg",.85));
 }
-function paginaAspetto(){
-  const h = el("h2","Tema "); h.append(el("span","pannello","giallo"));
-  // sul monitor (dalla rotellina) la pagina ha il tema del monitor: quello del pannello resta scritto a parte
-  const dati_ = document.documentElement.dataset, g = el("div","","temi"), att = dati_.temaPannello || dati_.tema || "scuro";
-  for(const [chiave,nome,fondo,riquadro,bordo] of [["scuro","Scuro","#090c10","#151b25","#f8c51c"],["chiaro","Chiaro","#eceae4","#fbfaf7","#d8d4c6"]]){
-    const b = el("button","","tema"+(att===chiave?" att":""));
-    const a = el("div","","anteprima"); a.style.background = fondo;
-    for(let n=0;n<3;n++){const q = el("i"); q.style.background = riquadro; q.style.borderColor = bordo; a.append(q)}
-    b.append(a, el("span",nome+(att===chiave?" · in uso":"")));
-    b.onclick = () => {
-      if(dati_.temaPannello) dati_.temaPannello = chiave; else dati_.tema = chiave;
-      salvaAspetto("tema",chiave);
-      disegna();
-    };
+// Pannello web, App e Touchscreen: ognuno le sue scelte
+const PAGINE_DI = {gweb:"web", gapp:"app", gtouch:"monitor"};
+const CHIAVI = {
+  web:{tema:"tema", schede:"schede", termo:"termo"},
+  app:{tema:"app_tema", schede:"app_schede", termo:"app_termo", stile_tasti:"app_stile_tasti", stile_centrale:"app_stile_centrale", riposo:"riposo_app"},
+  monitor:{tema:"monitor_tema", schede:"monitor_schede", colonne:"monitor_colonne", stile_tasti:"stile_tasti", stile_centrale:"stile_centrale", riposo:"riposo_monitor", stile_allarme:"stile_allarme"}};
+const sceltaDi = (per, voce) => tutteLeScelte()[CHIAVI[per][voce]];
+async function scegli(per, voce, valore){
+  const chiave = CHIAVI[per][voce];
+  ricorda(chiave, valore);
+  if(per===CHI_SONO) document.documentElement.dataset[voce] = valore;      // su quello che si ha in mano si vede subito
+  $("#vista").replaceChildren(); disegna();
+  if(chiave==="monitor_tema" || chiave==="monitor_colonne"){
+    const r = await invia("/api/schermo/"+voce, {[voce]:valore});
+    if(!r.ok) avvisa("Non salvato","Riprova tra poco.");
+  }else salvaAspetto(chiave, valore);
+}
+const titoletto = (prima, giallo) => {const h = el("h2",prima+" "); h.append(el("span",giallo,"giallo")); return h};
+const spiegazione = testo => {const d = el("div",testo,"muto"); d.style.marginBottom = "12px"; return d};
+// un gruppo di anteprime: elenco di [chiave, nome], quella in uso, e come si disegna l'anteprima
+function scelteCon(per, voce, elenco, inUso, classi, anteprima){
+  const g = el("div","","temi "+classi);
+  for(const [chiave,nome] of elenco){
+    const b = el("button","","tema"+(inUso===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", inUso===chiave);
+    const a = anteprima(chiave); a.setAttribute("aria-hidden","true");
+    b.append(a, el("span",nome+(inUso===chiave?" · in uso":"")));
+    b.onclick = () => scegli(per,voce,chiave);
     g.append(b);
   }
-  const hm = el("h2","Tema "); hm.append(el("span","monitor","giallo"));
-  const gm = el("div","","temi"), attm = dati_.temaMonitor || "scuro";
-  for(const [chiave,nome,fondo,riquadro,tasto] of [["scuro","Scuro","linear-gradient(180deg,#22325a,#0a0f1c)","#1c2844","#ffc857"],["chiaro","Chiaro","#eceae4","#fbfaf7","#f0b90d"]]){
-    const b = el("button","","tema"+(attm===chiave?" att":"")); b.type = "button"; b.dataset.monitor = chiave;
-    const a = el("div","","anteprima mini-monitor"); a.style.background = fondo;
-    for(let n=0;n<3;n++){const q = el("i"); q.style.background = riquadro; q.style.borderColor = "transparent"; q.style.borderTopColor = n===0 ? tasto : "transparent"; a.append(q)}
-    b.append(a, el("span",nome+(attm===chiave?" · in uso":"")));
-    b.onclick = async () => {
-      const r = await invia("/api/schermo/tema",{tema:chiave});
-      if(!r.ok){avvisa("Non salvato","Riprova tra poco."); return}
-      dati_.temaMonitor = chiave; if(dati_.temaPannello) dati_.tema = chiave;
-      disegna();
-    };
-    gm.append(b);
-  }
-  const ht = el("h2","Stile "); ht.append(el("span","termostato","giallo"));
-  const spiega = el("div","Cambia solo il disegno delle schede: comandi e orari restano gli stessi. Vale per l'app, il telefono e il computer; il monitor resta com'è.","muto"); spiega.style.marginBottom = "12px";
-  const gt = el("div","","temi stili-termo"), inUso = dati_.termo || "attuale";
-  const prova = {id:"prova", nome:"prova", temp:18.4, umidita:48, obiettivo:21, scalda:true, fiamma:true, segue:true, attuatori:[], modo:"programma",
-    giorno:[[0,17],[390,21],[510,18],[1020,21],[1350,17]], storico:[[0,16.8],[360,16.1],[540,19.5],[840,17.8]]};
-  for(const [chiave,nome] of STILI_TERMO){
-    const b = el("button","","tema stile-termo"+(inUso===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", inUso===chiave);
-    const a = el("div","","anteprima-termo"+(chiave==="attuale"?"":" zona st st-"+chiave)); a.setAttribute("aria-hidden","true"); a.append(manopola(prova, chiave));
-    b.append(a, el("span",nome+(inUso===chiave?" · in uso":"")));
-    b.onclick = () => {dati_.termo = chiave; salvaAspetto("termo",chiave); $("#vista").replaceChildren(); disegna()};
-    gt.append(b);
-  }
-  const h2 = el("h2","Forma "); h2.append(el("span","schede","giallo"));
-  const forme = el("div","","temi"), scelta = stileScheda();
-  for(const [chiave,nome] of Object.entries(STILI)){
-    const b = el("button","","tema"+(scelta===chiave?" att":""));
+  return g;
+}
+function sceltaTema(per){
+  const web = per==="web";
+  const g = scelteCon(per, "tema", [["scuro","Scuro"],["chiaro","Chiaro"]], sceltaDi(per,"tema")||"scuro", "scelta-tema", chiave => {
+    const [fondo,riquadro,bordo] = chiave==="chiaro" ? ["#eceae4","#fbfaf7",web?"#d8d4c6":"#f0b90d"]
+      : web ? ["#090c10","#151b25","#f8c51c"] : ["linear-gradient(180deg,#22325a,#0a0f1c)","#1c2844","#ffc857"];
+    const a = el("div","","anteprima"+(web?"":" mini-monitor")); a.style.background = fondo;
+    for(let n=0;n<3;n++){const q = el("i"); q.style.background = riquadro; q.style.borderColor = web?bordo:"transparent"; if(!web) q.style.borderTopColor = n===0?bordo:"transparent"; a.append(q)}
+    return a;
+  });
+  return [titoletto("Tema","chiaro o scuro"), g];
+}
+function sceltaForma(per){
+  const g = scelteCon(per, "schede", Object.entries(STILI), sceltaDi(per,"schede")||"tessere", "scelta-forma", chiave => {
     const a = el("div","","anteprima f-"+chiave);
     for(let n=0;n<(chiave==="righe"?4:3);n++) a.append(el("i"));
-    b.append(a, el("span",nome+(scelta===chiave?" · in uso":"")));
-    b.onclick = () => {
-      document.documentElement.dataset.schede = chiave;
-      salvaAspetto("schede",chiave);
-      disegna();
-    };
-    forme.append(b);
-  }
-  const hs = el("h2","Screensaver "); hs.append(el("span","touchscreen","giallo"));
-  const riga = el("div","","per-riga per-riga-monitor");
-  riga.append(el("span","Stanze del termostato per riga sul monitor"), sceltaColonne(dati_.colonneMonitor || "4", async v=>{
-    const r = await invia("/api/schermo/colonne",{colonne:v});
-    if(!r.ok){avvisa("Non salvato","Riprova tra poco."); return}
-    dati_.colonneMonitor = v; if(dati_.temaPannello) dati_.colonne = v;
-  }));
-  const ha = el("h2","Stile "); ha.append(el("span","allarme","giallo"));
-  const spiegaA = el("div","La grafica dell'allarme sul touchscreen della Raspberry: tasti, sensori e comandi restano gli stessi. App, telefono e computer restano come prima.","muto"); spiegaA.style.marginBottom = "12px";
-  const ga = el("div","","temi stili-termo stili-allarme"), usato = dati_.stile_allarme || "attuale";
+    return a;
+  });
+  return [titoletto("Forma","delle schede"), g];
+}
+function sceltaGraficaTermostato(per){
+  const inUso = sceltaDi(per,"termo") || "attuale";
+  const prova = {id:"prova", nome:"prova", temp:18.4, umidita:48, obiettivo:21, scalda:true, fiamma:true, segue:true, attuatori:[], modo:"programma",
+    giorno:[[0,17],[390,21],[510,18],[1020,21],[1350,17]], storico:[[0,16.8],[360,16.1],[540,19.5],[840,17.8]]};
+  const g = scelteCon(per, "termo", STILI_TERMO, inUso, "stili-termo", chiave => {
+    const a = el("div","","anteprima-termo"+(chiave==="attuale"?"":" zona st st-"+chiave)); a.append(manopola(prova, chiave)); return a;
+  });
+  for(const b of g.children) b.classList.add("stile-termo");
+  return [titoletto("Grafica","del termostato"), spiegazione("Cambia solo il disegno delle schede: comandi e orari restano gli stessi."), g];
+}
+// le anteprime dell'allarme si disegnano dopo che sono in pagina
+function sceltaGraficaAllarme(per){
   const finta = {fase:"spento", colore:"verde", icona:"aperto", titolo:["Disinserito"], sotto:"Tutto pronto", modo:"", nomeModo:"", parziali:[{id:"notte",nome:"Notte"}],
     totale:8, pronti:8, aperti:0, esclusi:0, sorvegliati:8, frazione:null, giornata:{tratti:[[0,420,"Notte","blu"],[420,1270,"","verde"]], allarmi:[1122]}, adesso:1270};
   const anteprime = [];
-  for(const [chiave,nome] of STILI_ALLARME){
-    const b = el("button","","tema stile-allarme"+(usato===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", usato===chiave);
-    const a = el("div","","anteprima-allarme al-st-"+chiave); a.setAttribute("aria-hidden","true"); anteprime.push([chiave,a]);
-    b.append(a, el("span",nome+(usato===chiave?" · in uso":"")));
-    b.onclick = () => {dati_.stile_allarme = chiave; salvaAspetto("stile_allarme",chiave); $("#vista").replaceChildren(); disegna()};
-    ga.append(b);
+  const g = scelteCon(per, "stile_allarme", STILI_ALLARME, sceltaDi(per,"stile_allarme")||"attuale", "stili-termo stili-allarme", chiave => {
+    const a = el("div","","anteprima-allarme al-st-"+chiave); anteprime.push([chiave,a]); return a;
+  });
+  for(const b of g.children) b.classList.add("stile-allarme");
+  return {pezzi:[titoletto("Grafica","dell'allarme"), spiegazione("Tasti, sensori e comandi restano gli stessi."), g],
+    disegna:() => {for(const [chiave,a] of anteprime) disegnoStatoAllarme(chiave, finta, a)}};
+}
+function sceltaGraficaTasti(per){
+  const inUso = STILI_TASTI.some(x=>x[0]===sceltaDi(per,"stile_tasti")) ? sceltaDi(per,"stile_tasti") : "piastrelle";
+  const g = scelteCon(per, "stile_tasti", STILI_TASTI, inUso, "stili-termo stili-tasti", chiave => {
+    const a = el("div","","anteprima-tasti p-"+chiave);
+    for(let n=0;n<(chiave==="righe"?3:4);n++) a.append(el("i","",n===0||n===2?"si":""));
+    return a;
+  });
+  for(const b of g.children) b.classList.add("stile-tasti");
+  return [titoletto("Tasti","di Luci e Prese"), g];
+}
+function paginaDi(per){
+  const chi = el("div",{web:"Quello che scegli qui cambia solo il pannello web: computer e telefono aperti dal browser.",
+    app:"Quello che scegli qui cambia solo l'app Raptor Hub, su telefono e tablet.",
+    monitor:"Quello che scegli qui cambia solo il touchscreen collegato a Raptor Hub."}[per], "riquadro per-chi");
+  chi.id = "pagina-scelte"; chi.dataset.p = pagina;
+  const pezzi = [chi, ...sceltaTema(per)];
+  let dopo = null;
+  if(per==="web") pezzi.push(...sceltaForma(per), ...sceltaGraficaTermostato(per));
+  else{
+    if(per==="monitor"){const a = sceltaGraficaAllarme(per); pezzi.push(...a.pezzi); dopo = a.disegna}
+    pezzi.push(...sceltaGraficaTasti(per));
+    if(per==="app") pezzi.push(...sceltaGraficaTermostato(per), ...sceltaForma(per));
+    else if(sceltaDi(per,"stile_tasti")==="prima") pezzi.push(...sceltaForma(per));
+    pezzi.push(titoletto("Modalità","centrale"), spiegazione("Valgono con il termostato in Centralizzato. Per lo screensaver serve anche «Orologio e termostati»."), ...scelteCentrale(per));
+    if(per==="monitor"){
+      const riga = el("div","","per-riga per-riga-monitor");
+      riga.append(el("span","Stanze del termostato per riga"), sceltaColonne(sceltaDi(per,"colonne")||"4", v=>scegli(per,"colonne",v)));
+      pezzi.push(titoletto("Stanze","per riga"), riga);
+    }
+    pezzi.push(titoletto("Screensaver", per==="app" ? "dell'app" : "touchscreen"), riquadroScreensaver(per));
   }
-  const hk = el("h2","Tasti "); hk.append(el("span","luci e prese","giallo"));
-  const spiegaK = el("div","La grafica dei tasti di Luci e Prese sul touchscreen di Raptor Hub e nell'app. Telefono senza app e computer restano come sono.","muto"); spiegaK.style.marginBottom = "12px";
-  const gk = el("div","","temi stili-termo stili-tasti"), tastiInUso = stileTasti();
-  for(const [chiave,nome] of STILI_TASTI){
-    const b = el("button","","tema stile-tasti"+(tastiInUso===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", tastiInUso===chiave);
-    const a = el("div","","anteprima-tasti p-"+chiave); a.setAttribute("aria-hidden","true");
-    for(let n=0;n<(chiave==="prima"?4:chiave==="righe"?3:4);n++) a.append(el("i","",n===0||n===2?"si":""));
-    b.append(a, el("span",nome+(tastiInUso===chiave?" · in uso":"")));
-    b.onclick = () => {dati_.stile_tasti = chiave; salvaAspetto("stile_tasti",chiave); $("#vista").replaceChildren(); disegna()};
-    gk.append(b);
-  }
-  const hc = el("h2","Modalità "); hc.append(el("span","centrale","giallo"));
-  const spiegaC = el("div","Valgono con il termostato in Centralizzato, nell'app e sul touchscreen di Raptor Hub. Computer e telefono senza app restano come sono. Lo screensaver deve essere «Orologio e termostati».","muto"); spiegaC.style.marginBottom = "12px";
-  const centrali = [hc, spiegaC, ...scelteCentrale()];
-  $("#vista").append(hs, riquadroScreensaver(), h,g,hk,spiegaK,gk,...centrali,ht,spiega,gt,ha,spiegaA,ga,hm,gm,riga,h2,forme);
-  for(const [chiave,a] of anteprime) disegnoStatoAllarme(chiave, finta, a);
+  $("#vista").append(...pezzi);
+  if(dopo) dopo();
+}
+// quello che vale per tutti
+function paginaAspetto(){
+  const chi = el("div","Quello che scegli qui vale per tutti: pannello web, app e touchscreen.","riquadro per-chi");
+  chi.id = "pagina-scelte"; chi.dataset.p = pagina;
+  $("#vista").append(chi, riquadroTesto());
   paginaIcone();
   $("#vista").append(riquadroVociMenu());
 }
@@ -15970,7 +16124,7 @@ const SCHEMI = (()=>{
   return {
     stile_centrale: {riquadri:["Riquadri",[[4,8,36,84,"c"],[44,8,25,40,"s"],[72,8,25,40,"s"],[44,52,25,40,"s"],[72,52,25,40,"s"]]],
       elenco:["Elenco",[[4,8,36,84,"c"],[44,10,52,15,"s"],[44,32,52,15,"s"],[44,54,52,15,"s"],[44,76,52,15,"s"]]],
-      alto:["Casa in alto (solo monitor in orizzontale)",[[4,8,92,56,"c"],...fila(70)]]},
+      alto:["Casa in alto (solo in orizzontale)",[[4,8,92,56,"c"],...fila(70)]]},
     riposo_app: {casa:["Casa grande",[[34,8,32,9,"o"],[20,28,60,30,"c"],...fila(70)]],
       anello:["Anello",[[34,5,32,9,"o"],[35,20,30,40,"a"],[10,66,80,7,"s"],[10,78,80,7,"s"],[10,90,80,7,"s"]]],
       prima:["Come prima",[[15,22,70,26,"o"],[4,70,30,22,"s"]]]},
@@ -15980,17 +16134,20 @@ const SCHEMI = (()=>{
       orologio:["Orologio e Casa",[[5,22,42,28,"o"],[55,16,40,40,"c"],...fila(70)]]}
   };
 })();
-function scelteCentrale(){
+function scelteCentrale(per){
   const pezzi = [];
-  for(const [voce,titolo] of [["stile_centrale","Pagina del termostato"],["riposo_app","Screensaver nell'app"],["riposo_monitor","Screensaver sul touchscreen"]]){
-    const scelto = document.documentElement.dataset[voce], g = el("div","","temi stili-termo stili-centrale");
-    g.dataset.voce = voce;
-    for(const [chiave,[nome,forme_]] of Object.entries(SCHEMI[voce])){
+  for(const [voce,schema,titolo] of [["stile_centrale","stile_centrale","Pagina del termostato"],["riposo",per==="app"?"riposo_app":"riposo_monitor","Screensaver"]]){
+    // "Casa in alto" esiste solo sul monitor: nell'app si vedono i riquadri
+    const voci_ = Object.entries(SCHEMI[schema]).filter(([k])=>!(per==="app" && k==="alto"));
+    const salvata = sceltaDi(per,voce), scelto = voci_.some(([k])=>k===salvata) ? salvata : voci_[0][0];
+    const g = el("div","","temi stili-termo stili-centrale");
+    g.dataset.voce = schema;
+    for(const [chiave,[nome,forme_]] of voci_){
       const b = el("button","","tema stile-centrale"+(scelto===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", scelto===chiave);
       const a = el("div","","anteprima-centrale"); a.setAttribute("aria-hidden","true");
       for(const [x,y,w,h_,tipo] of forme_){const i = el("i","",tipo); i.style.cssText = "left:"+x+"%;top:"+y+"%;width:"+w+"%;height:"+h_+"%"; a.append(i)}
       b.append(a, el("span",nome+(scelto===chiave?" · in uso":"")));
-      b.onclick = () => {document.documentElement.dataset[voce] = chiave; salvaAspetto(voce,chiave); $("#vista").replaceChildren(); disegna()};
+      b.onclick = () => scegli(per,voce,chiave);
       g.append(b);
     }
     pezzi.push(el("h3",titolo,"sotto-titolo"), g);
@@ -17099,7 +17256,7 @@ function moduloSchermo(v){
     const pagine = riquadro("Schede sul monitor",
       el("div","Trascina le tre lineette per cambiare l'ordine: la prima è quella che si apre. L'interruttore la mostra o la nasconde.","muto"), cose);
     const fermo = riquadro("Quando nessuno lo tocca", el("div","Screensaver, foto e schermo nero di notte.","muto"),
-      bottone("Apri Aspetto e screensaver","",()=>vaiA("aspetto")));
+      bottone("Apri Touchscreen","",()=>vaiA("gtouch")));
     if(q==="dsi") destra.append(pagine, scritte, fermo);
     else{sinistra.append(scritte); destra.append(pagine, fermo)}
 
@@ -17151,7 +17308,7 @@ function moduloSchermo(v){
     }
   };
   inUso(); apri(aperta);
-  const nota = el("p","I colori sono quelli scelti in Aspetto. Stanze, orari e impostazioni si cambiano da telefono o computer; il PIN in Allarme, Impostazioni allarme.","muto");
+  const nota = el("p","Tema e grafiche si scelgono in Touchscreen. Stanze, orari e impostazioni si cambiano da telefono o computer; il PIN in Allarme, Impostazioni allarme.","muto");
   return {pezzi:[linguette, fogli.hdmi, fogli.dsi, nota], stato:disegna_};
 }
 // ------- Impostazioni, Audio: i suoni dei tasti del monitor
@@ -17405,7 +17562,7 @@ function paginaImpostazioni(){
     mostraNome(j.nome); scritta.value = j.nome;
   }));
   c.append(riga,t3);
-  radice.append(riquadroTesto(), c, a, b, el("div","Versione __VERSIONE__. Sincronizza scarica l'elenco dei dispositivi da Tuya; Scansiona cerca di nuovo gli indirizzi nella rete locale.","riquadro"));
+  radice.append(c, a, b, el("div","Versione __VERSIONE__. Sincronizza scarica l'elenco dei dispositivi da Tuya; Scansiona cerca di nuovo gli indirizzi nella rete locale.","riquadro"));
   $("#vista").append(radice);
 }
 
@@ -17480,9 +17637,9 @@ function disegna(){
   if(pagina==="termostato" && $("#zone")){ elencoZone(); return }
   // non ridisegnare mentre si sta salvando o si sceglie da un elenco
   if(pagina==="sensori" && (riordinando || $("#vista .gira, #vista select:focus"))) return;
-  if(pagina==="aspetto"){
+  if(pagina==="aspetto" || PAGINE_DI[pagina]){
     const comera = JSON.stringify(Object.assign({}, document.documentElement.dataset));
-    if(menuTrascino || $("#vista select:focus") || ($("#voci-scelta") && $("#vista").dataset.aspetto===comera)) return;
+    if(menuTrascino || $("#vista select:focus") || ($("#pagina-scelte")?.dataset.p===pagina && $("#vista").dataset.aspetto===comera)) return;
     $("#vista").dataset.aspetto = comera;
   }
   $("#vista").replaceChildren();
@@ -17506,6 +17663,8 @@ function disegna(){
     paginaTermostato();
   }else if(pagina==="scenari"){
     paginaScenari();
+  }else if(PAGINE_DI[pagina]){
+    paginaDi(PAGINE_DI[pagina]);
   }else if(pagina==="aspetto"){
     paginaAspetto();
   }else{
@@ -17781,7 +17940,7 @@ def pagina(richiesta: Request = None):
 def sul_monitor(testo, richiesta):
     """Sul monitor alle pagine si aggiungono tastiera a schermo, tasto per tornare indietro e uscita automatica."""
     if da_app(richiesta) and not di_schermo(richiesta):
-        return con_tema_monitor(testo).replace("</body></html>", APP_PANNELLO + "</body></html>")
+        return con_scelte_app(testo).replace("</body></html>", APP_PANNELLO + "</body></html>")
     if not di_schermo(richiesta):
         return testo
     return stile_di_sempre(con_tema_monitor(testo)).replace("</body></html>", DENTRO_EXTRA.replace("//__CLICK__", CLICK_JS) + "</body></html>")
@@ -17837,6 +17996,7 @@ if __name__ == "__main__":
     salvato = leggi_json(FILE_TERMOSTATO, {})
     termostato.update(salvato)
     sistema_termostato(salvato)
+    separa_scelte()
     threading.Thread(target=segui_email, daemon=True).start()
     threading.Thread(target=segui_allarmi, daemon=True).start()
     threading.Thread(target=segui_allarme, daemon=True).start()
