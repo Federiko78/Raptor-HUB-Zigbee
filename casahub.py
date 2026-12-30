@@ -79,13 +79,40 @@ def chiudi_schermo(serve):
 def chiudi_schermo_vecchio():
     """Dopo un aggiornamento chiude lo schermo aperto da una versione vecchia: il servizio lo riapre come si deve."""
     # 0.2.9: browser ingrandito; fino alla 0.2.12: freccia al centro e niente emoji
-    # fino alla 0.2.26: niente scelta dell'uscita video e niente audio
+    # fino alla 0.2.26: niente scelta dell'uscita video e niente audio; fino alla 0.2.39: il tocco non girava col monitor DSI
     chiudi_schermo(lambda riga: b"--force-device-scale-factor" in riga
-                   or riga.startswith(b"/usr/bin/cage") and (b"--casahub-freccia" not in riga or b"--uscita" not in riga))
+                   or riga.startswith(b"/usr/bin/cage") and (b"--casahub-freccia" not in riga or b"--uscita" not in riga or b"--casahub-tocco" not in riga))
 
 
 def riavvia_schermo():
     chiudi_schermo(lambda riga: riga.startswith(b"/usr/bin/cage"))
+
+
+def gira_dal_vivo(scelte, radice=Path("/run/user")):
+    """Gira il monitor DSI con lo schermo acceso, senza chiudere "cage": spegnere e riaccendere il pannello puo bloccare la Raspberry."""
+    attrezzo = shutil.which("wlr-randr")
+    if not attrezzo:
+        return False
+    cartella = radice / str(os.getuid())
+    for presa in sorted(cartella.glob("wayland-*")):
+        if presa.name.endswith(".lock"):
+            continue
+        ambiente = dict(os.environ, XDG_RUNTIME_DIR=str(cartella), WAYLAND_DISPLAY=presa.name)
+        try:
+            elenco = subprocess.run([attrezzo], env=ambiente, capture_output=True, text=True, timeout=20).stdout
+            nome = next((r.split()[0] for r in elenco.splitlines() if r.startswith("DSI")), None)
+            giro = giro_dsi(scelte)
+            if nome and subprocess.run([attrezzo, "--output", nome, "--transform", str(giro) if giro else "normal"],
+                                       env=ambiente, timeout=20, check=False).returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
+def gira_o_riavvia(scelte):
+    if not gira_dal_vivo(scelte):
+        riavvia_schermo()
 
 
 def scelte_file(programma):
@@ -194,7 +221,7 @@ def comando_browser(programma, modello):
     opzioni = ["--ozone-platform=wayland", "--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run",
                "--password-store=basic", "--hide-crash-restore-bubble", "--disable-features=Translate,PasswordLeakDetection", "--disable-pinch", "--overscroll-history-navigation=0",
                "--touch-events=enabled", "--check-for-update-interval=31536000", "--disk-cache-size=1048576",
-               "--autoplay-policy=no-user-gesture-required",
+               "--autoplay-policy=no-user-gesture-required", "--casahub-tocco",
                f"--user-data-dir={Path.home() / '.casahub-schermo'}"]
     scheda = scheda_audio(scelte_file(programma).get("audio", "jack"))
     if scheda:
@@ -605,6 +632,9 @@ def esegui_schermo():
     except OSError:
         modello = ""
     comando = comando_browser(programma, modello)
+    # prima il monitor, poi il tocco: nell'ordine di serie "cage" vede il tocco quando il monitor non c'e ancora,
+    # non glielo aggancia, e con l'immagine girata il dito finisce altrove
+    os.environ.setdefault("WLR_BACKENDS", "drm,libinput")
     try:
         # la freccia che "cage" tiene ferma al centro diventa invisibile; il browser usa la sua, solo quando muovi il mouse
         os.environ.update(XCURSOR_PATH=str(prepara_utente_schermo(Path.home())), XCURSOR_THEME="casahub-vuoto")
@@ -1260,10 +1290,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.39"
+VERSIONE = "0.2.40"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.40", [
+        ("nuovo", "Termostato in Centralizzato, su app e touchscreen: il termostato di Casa e accanto le altre stanze con temperatura, umidità e fiammella. Tre disposizioni: Riquadri, Elenco, Casa in alto (Impostazioni, Aspetto, Modalità centrale)."),
+        ("nuovo", "Screensaver in Centralizzato: la temperatura di Casa al centro e le stanze piccole. Grafiche Casa grande, Anello e, sul touchscreen, Orologio e Casa; in Aspetto si sceglie anche «Come prima»."),
+        ("migliorato", "Nella modalità centrale compaiono anche i sensori di temperatura senza stanza, per esempio il garage."),
+        ("corretto", "Monitor DSI in orizzontale o capovolto: il tocco ora gira insieme all'immagine, quindi il dito arriva dove tocchi."),
+        ("corretto", "Monitor DSI: passando da verticale a orizzontale (o capovolto) lo schermo si gira senza riavviarsi, per evitare blocchi."),
+    ]),
     ("0.2.39", [
         ("corretto", "Touchscreen di Raptor Hub: le grafiche dei tasti di Luci e Prese (Piastrelle, Righe, Tasti tondi) ora valgono anche lì, non solo nell'app. Si scelgono sempre in Impostazioni, Aspetto."),
     ]),
@@ -1466,6 +1503,7 @@ SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in (*TIPI_APERTURA
                   "termo": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal"),
                   # tasti di Luci e Prese: solo nell'app
                   "stile_tasti": ("piastrelle", "righe", "tondi", "prima"),
+                  "stile_centrale": ("riquadri", "elenco", "alto"), "riposo_app": ("casa", "anello", "prima"), "riposo_monitor": ("prima", "casa", "anello", "orologio"),
                   # disegno dell'allarme: solo sul touchscreen della Raspberry
                   "stile_allarme": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal")}
 FILE_STORICO_TEMP = CARTELLA / "temperature.json"   # le temperature di oggi, un punto ogni dieci minuti
@@ -8168,6 +8206,19 @@ def stanze_monitor(conf):
         return [dict(c, azione=tocco_di(conf, c)["azione"]) for c in carte_scelte(conf, carte_stanze())]
 
 
+def riposo_centrale():
+    """Per lo screensaver in Centralizzato: la temperatura impostata e le altre stanze, in sola lettura."""
+    with blocco:
+        if not termostato["centralizzato"]:
+            return None
+        st = stato_termostato()
+    altre = [{"nome": nome_stanza(z["nome"]) if z.get("libera") else z["nome"], "temp": z["temp"] if z["buono"] else None,
+              "umidita": z["umidita"] if z["buono"] else None, "fiamma": bool(z["fiamma"]) if not z.get("libera") else False,
+              "libera": bool(z.get("libera")), "guasto": bool(z.get("guasto"))}
+             for z in [x for x in st["zone"] if not x.get("centrale")] + st["liberi"]]
+    return {"impostata": st["casa"]["obiettivo"], "altre": altre}
+
+
 class UnTocco(BaseModel):
     id: str
 
@@ -8362,6 +8413,8 @@ def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
     saver = conf["saver"] if conf["fermo"] == "orologio" else ""
     return {"conf": conf, "versione": VERSIONE, "sistema": in_arresto, "notte": di_notte(conf, adesso), "urgente": fase in ("entrata", "allarme"),
             "tema": tema_monitor(conf), "colonne": colonne_monitor(conf), "termo": aspetto()["termo"], "stile_tasti": aspetto()["stile_tasti"], "stile_allarme": aspetto()["stile_allarme"],
+            "stile_centrale": aspetto()["stile_centrale"], "riposo": aspetto()["riposo_app" if da_app(richiesta) else "riposo_monitor"],
+            "centrale": riposo_centrale() if saver == "termostati" else None,
             "foto": elenco_foto() if saver == "foto" else [],
             "temperature": temperature_scelte(conf) if saver == "temperature" or saver == "foto" and conf["foto_temp"] else [],
             "stanze": stanze_monitor(conf) if saver == "termostati" else []}
@@ -8560,7 +8613,13 @@ def api_salva_schermo(c: ConfSchermo, x_casa: str = Header(default="")):
     FILE_SCHERMO.write_text(json.dumps(nuovo), encoding="utf-8")
     if uscita == "dsi":
         imposta_luce(uscite["dsi"]["luce"])
-    riavvio = avvio_schermo(nuovo) != avvio_schermo(prima)
+    a, b = avvio_schermo(prima), avvio_schermo(nuovo)
+    riavvio = a != b
+    # monitor DSI gia in uso: girarlo o togliere il mouse non richiede di riavviare lo schermo
+    if riavvio and a[0] == b[0] == "dsi" and a[3] == b[3] and (a[1] == b[1] or not b[1]):
+        riavvio = False
+        if a[2] != b[2]:
+            threading.Timer(1, gira_o_riavvia, [nuovo]).start()
     if riavvio:                        # prima si risponde a chi ha salvato
         threading.Timer(2, riavvia_schermo).start()
     return {"ok": True, "riavvio": riavvio}
@@ -9222,6 +9281,79 @@ SCHERMO_EXTRA = r"""<style>
  /* le scritte stanno sempre nel loro tasto: se non ci stanno le rimpicciolisce lo script */
  html[data-tocco] #zone .zona .modi .btn,html[data-tocco] #zone .zona .azioni .btn,html[data-tocco] #generale .btn,html[data-tocco] #generale .seg button{min-width:0;padding-left:3px;padding-right:3px;letter-spacing:0;white-space:nowrap;overflow:hidden}
  html[data-tocco] #zone .zona .frecce .btn{padding:0}
+ /* screensaver in centralizzato: misure in centesimi dello schermo (cqw, cqh) */
+ #riposo .cr-box{position:absolute;inset:0;container-type:size;box-sizing:border-box;color:#c2cbdf}
+ #riposo .cr-box{display:flex;flex-direction:column;align-items:stretch;gap:2cqh;padding:3cqh 4cqw 5.5cqh}
+ #riposo .cr-box *{box-sizing:border-box}
+ #riposo .cr-box span{text-transform:none;letter-spacing:0;line-height:1.2}
+ #riposo .cr-box b{font-weight:200;letter-spacing:0;line-height:1;color:#eef2ff;white-space:nowrap}
+ #riposo .cr-box svg{flex:none}
+ #riposo .cr-box .cr-quando{display:flex;flex-direction:column;align-items:center}
+ #riposo .cr-box .cr-quando b{font-size:min(20cqw,9cqh);color:#c2cbdf} #riposo .cr-box .cr-data{font-size:min(4.4cqw,2.2cqh);color:#8a96b3}
+ #riposo .cr-box .cr-casa{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.2cqh}
+ #riposo .cr-box .cr-nome{font-size:min(6.5cqw,3.2cqh);font-weight:600;color:#aab4d4}
+ #riposo .cr-box .cr-temp{font-size:min(34cqw,19cqh)}
+ #riposo .cr-box .cr-sotto{display:flex;flex-direction:row;align-items:center;justify-content:center;flex-wrap:wrap;gap:.35em;font-size:min(4.6cqw,2.3cqh);color:#93a0c4}
+ #riposo .cr-box .cr-sotto i{width:.3em;height:.3em;margin:0 .35em;border-radius:50%;background:#56638c}
+ #riposo .cr-box .cr-goccia{width:.62em;height:.86em;fill:#5aa7ff}
+ #riposo .cr-box .cr-f{display:flex} #riposo .cr-box .cr-f svg{width:1.15em;height:1.4em}
+ #riposo .cr-box .cr-f .fuori{fill:none;stroke:#56638c;stroke-width:2} #riposo .cr-box .cr-f .dentro{fill:none}
+ #riposo .cr-box .scalda .cr-f .fuori{fill:#ff9d36;stroke:none} #riposo .cr-box .scalda .cr-f .dentro{fill:#ffd66b}
+ #riposo .cr-box .cr-stato{display:flex;flex-direction:row;align-items:center;gap:.5em;font-size:min(4.6cqw,2.3cqh);font-weight:600;color:#8a96b3}
+ #riposo .cr-box .scalda .cr-stato{color:#ffb566}
+ #riposo .cr-box .cr-tasto{flex:none;width:auto;min-width:min(56cqw,34cqh);min-height:max(48px,6cqh);margin:.6cqh 0 0;padding:0 1.2em;border-radius:999px;border:2px solid #2f3b62;background:#121a30;color:#c9d2ea;font:inherit;font-size:max(15px,min(4.2cqw,2.1cqh));font-weight:700;box-shadow:none;font-variant-numeric:tabular-nums}
+ #riposo .cr-box .cr-tasto.si{border-color:#e07a1c;background:#4a2a12;color:#ffe3c4}
+ #riposo .cr-box .cr-tasto[hidden]{display:none}
+ #riposo .cr-box .cr-stanze{flex:none;display:grid;grid-template-columns:repeat(var(--in-piedi,2),minmax(0,1fr));gap:1.2cqh 3cqw}
+ #riposo .cr-box .cr-st{min-width:0;display:flex;flex-direction:column;align-items:center;padding:1cqh .5cqw;border-top:3px solid #212b47;gap:.2cqh}
+ #riposo .cr-box .cr-st.scalda{border-top-color:#e07a1c;background:linear-gradient(180deg,rgba(158,74,14,.55),rgba(100,42,6,.08))}
+ #riposo .cr-box .cr-st.rotto{border-top-color:#e0574f}
+ #riposo .cr-box .cr-capo{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:.4em;max-width:100%;font-size:min(4.2cqw,2.1cqh);font-weight:600}
+ #riposo .cr-box .cr-n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+ #riposo .cr-box .libera .cr-f{display:none}
+ #riposo .cr-box .cr-t{font-size:min(10cqw,4.8cqh);color:#c2cbdf}
+ #riposo .cr-box .cr-u{display:flex;flex-direction:row;align-items:center;gap:.3em;font-size:min(3.6cqw,1.8cqh);color:#8591b0}
+ #riposo .cr-box.tante .cr-t{font-size:min(8cqw,3.8cqh)} #riposo .cr-box.tante .cr-st{padding:.6cqh .3cqw}
+ /* anello */
+ #riposo .cr-box .cr-anello{flex:none;position:relative;width:min(80cqw,38cqh);aspect-ratio:300/270;container-type:size}
+ #riposo .cr-box .cr-anello>svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:14;stroke-linecap:round}
+ #riposo .cr-box .cr-anello .fondo{stroke:#1b2440} #riposo .cr-box .cr-anello .pieno{stroke:#5f7ac4} #riposo .cr-box .scalda .cr-anello .pieno{stroke:#ff9d36}
+ #riposo .cr-box .cr-anello .punto{fill:#fff;stroke:#070a12;stroke-width:3}
+ #riposo .cr-box .cr-anello>div{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+ #riposo .cr-box .cr-anello .cr-nome{font-size:8cqw} #riposo .cr-box .cr-anello .cr-temp{font-size:25cqw}
+ #riposo .cr-box .cr-anello .cr-imp{font-size:5.4cqw;color:#8a96b3} #riposo .cr-box .cr-anello .cr-f{font-size:10cqw;margin-top:2cqh}
+ #riposo .cr-box.s-anello .cr-stanze{grid-template-columns:repeat(var(--colonne-righe,1),minmax(0,1fr));gap:0 3cqw}
+ #riposo .cr-box.s-anello.tante{--colonne-righe:2}
+ #riposo .cr-box.s-anello .cr-st{display:grid;grid-template-columns:minmax(0,1fr) auto auto 1.4em;align-items:center;column-gap:2.5cqw;padding:.7cqh 1cqw;border-top:1px solid #1c2541;background:none;font-size:min(4.2cqw,2.1cqh)}
+ #riposo .cr-box.s-anello .cr-capo{display:contents} #riposo .cr-box.s-anello .cr-n{grid-column:1;grid-row:1;font-size:min(4.4cqw,2.2cqh);font-weight:500}
+ #riposo .cr-box.s-anello .cr-u{grid-column:2;grid-row:1} #riposo .cr-box.s-anello .cr-t{grid-column:3;grid-row:1;justify-self:end;font-size:min(8cqw,3.8cqh)}
+ #riposo .cr-box.s-anello .cr-st .cr-f{grid-column:4;grid-row:1;font-size:min(4.6cqw,2.4cqh)} #riposo .cr-box.s-anello .libera .cr-f{display:flex;visibility:hidden}
+ /* anello sdraiato: cerchio a sinistra, stanze a destra */
+ #riposo .cr-box.s-anello.sdraiato{display:grid;grid-template-columns:1fr 1.05fr;grid-template-rows:auto minmax(0,1fr);column-gap:3cqw}
+ #riposo .cr-box.s-anello.sdraiato .cr-quando{grid-column:1/-1} #riposo .cr-box.s-anello.sdraiato.sola{grid-template-columns:1fr}
+ /* orologio e Casa affiancati */
+ #riposo .cr-box .cr-due{flex:1;min-height:0;display:flex;flex-direction:column;align-items:stretch}
+ @container (orientation:landscape){
+  #riposo .cr-box .cr-quando{flex-direction:row;justify-content:space-between;align-items:baseline}
+  #riposo .cr-box .cr-quando b{font-size:10cqh} #riposo .cr-box .cr-data{font-size:3.4cqh}
+  #riposo .cr-box .cr-nome{font-size:4.2cqh} #riposo .cr-box .cr-temp{font-size:min(20cqw,31cqh)}
+  #riposo .cr-box .cr-casa{gap:.6cqh}
+  #riposo .cr-box .cr-sotto,#riposo .cr-box .cr-stato{font-size:3.2cqh}
+  #riposo .cr-box .cr-tasto{min-width:34cqh;min-height:max(44px,7.5cqh);font-size:max(15px,2.9cqh)}
+  #riposo .cr-box .cr-stanze{grid-template-columns:repeat(var(--sdraiato,4),minmax(0,1fr));gap:1.5cqh 1.5cqw}
+  #riposo .cr-box .cr-capo{font-size:min(2.1cqw,3.2cqh)} #riposo .cr-box .cr-t{font-size:min(4.6cqw,7.4cqh)} #riposo .cr-box .cr-u{font-size:min(1.8cqw,2.7cqh)}
+  #riposo .cr-box.tante .cr-t{font-size:min(3.6cqw,5.4cqh)} #riposo .cr-box.tante .cr-temp{font-size:min(18cqw,26cqh)}
+  #riposo .cr-box.s-anello .cr-quando{grid-column:1/-1}
+  #riposo .cr-box.s-anello .cr-anello{width:min(42cqw,62cqh)}
+  #riposo .cr-box.s-anello .cr-anello .cr-nome{font-size:8cqw} #riposo .cr-box.s-anello .cr-anello .cr-temp{font-size:25cqw}
+  #riposo .cr-box.s-anello .cr-stanze{align-self:center;grid-template-columns:repeat(var(--colonne-righe,1),minmax(0,1fr))}
+  #riposo .cr-box.s-anello .cr-st{padding:2cqh 1cqw;font-size:min(2.4cqw,3.6cqh)}
+  #riposo .cr-box.s-anello .cr-n{font-size:min(2.6cqw,3.8cqh)} #riposo .cr-box.s-anello .cr-t{font-size:min(5cqw,7.4cqh)} #riposo .cr-box.s-anello .cr-st .cr-f{font-size:min(2.8cqw,4.4cqh)}
+  #riposo .cr-box.s-orologio .cr-due{flex-direction:row;align-items:center}
+  #riposo .cr-box.s-orologio .cr-due .cr-quando{flex:1.25 1 0;min-width:0;flex-direction:column;justify-content:center;align-items:center;border-right:2px solid #1c2541;padding-right:2cqw}
+  #riposo .cr-box.s-orologio .cr-due .cr-quando b{font-size:min(17cqw,26cqh)} #riposo .cr-box.s-orologio .cr-due .cr-data{font-size:4cqh}
+  #riposo .cr-box.s-orologio .cr-casa{flex:1 1 0} #riposo .cr-box.s-orologio .cr-temp{font-size:min(14cqw,22cqh)}
+ }
  html[data-tocco] #generale .seg button{padding-left:9px;padding-right:9px}
  html[data-tocco] #barra-tocco button{min-width:0;overflow:hidden}
  html[data-tocco] #barra-tocco button span{white-space:nowrap}
@@ -9271,6 +9403,7 @@ SCHERMO_EXTRA = r"""<style>
   rotella.onclick = () => setTimeout(()=>{location.href = "/accesso"}, 180);
   document.body.append(barra, rotella, riposo, buio);
   let scatti = [], gradi = [], stanze = [], quale = -1, cambiata = 0;
+  let centrale = null, stileRiposo = "prima";
   // le stanze in basso: un tocco accende o spegne, senza chiudere lo screensaver
   const FIAMMELLA = '<svg viewBox="-1 -1 26 32" aria-hidden="true"><path class="fuori" d="M12 0C13 6 21 9 21 18a9 9 0 0 1-18 0C3 13 6 10 8 8c0 4 2 5 3 5C9 8 10 3 12 0Z"/><path class="dentro" d="M12 13c1 4 5 5 5 9a5 5 0 0 1-10 0c0-4 4-5 5-9Z"/></svg>';
   const lampi = {}, inCorso = {};
@@ -9300,6 +9433,65 @@ SCHERMO_EXTRA = r"""<style>
       b.setAttribute("aria-pressed", !!si); b.setAttribute("aria-label", x.nome+" "+gradi_+(x.fiamma ? ", riscaldamento acceso" : ""));
     });
     conta();
+    if(cr) disegnaCentrale();
+  };
+  // Centralizzato: la temperatura di Casa al centro, le altre stanze piccole in sola lettura
+  let cr = null, chiaveCr = "", quando = ["",""];
+  const gradiCr = t => t===null||t===undefined ? "—" : t.toFixed(1).replace(".",",")+"°";
+  const gocciaCr = '<svg class="cr-goccia" viewBox="0 0 16 22" aria-hidden="true"><path d="M8 1C11 7 15 10 15 14.5a7 6.5 0 0 1-14 0C1 10 5 7 8 1Z"/></svg>';
+  const durata = s => (s>=3600 ? Math.floor(s/3600)+":"+due(Math.floor(s/60)%60) : Math.floor(s/60))+":"+due(s%60);
+  const testoTasto = x => {
+    if(x.azione==="scenario") return "Avvia lo scenario";
+    if(!(x.acceso || lampi[x.id]>Date.now())) return "Tocca per scaldare";
+    const s = x.fine ? Math.ceil((x.fine-Date.now())/1000) : 0;
+    return "Ferma"+(s>0 ? " · "+durata(s) : "");
+  };
+  const senzaCentrale = () => {riposo.classList.remove("cr"); if(cr){cr.remove(); cr = null; chiaveCr = ""}};
+  const disegnaCentrale = () => {
+    const x = stanze[0]; if(!x || !centrale) return;
+    const stile = stileRiposo, altre = centrale.altre, n = altre.length;
+    const chiave = JSON.stringify([stile, altre.map(a=>[a.nome,a.libera])]);
+    if(!cr){cr = el("div","","cr-box"); riposo.append(cr)}
+    if(chiave!==chiaveCr){
+      chiaveCr = chiave;
+      const ora = '<div class="cr-quando"><b class="cr-ora"></b><span class="cr-data"></span></div>';
+      const sotto = '<div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span><i></i><span class="cr-imp"></span></div>';
+      const stato = '<div class="cr-stato"><span class="cr-f">'+FIAMMELLA+'</span><span class="cr-detto"></span></div>';
+      const tasto = '<button type="button" class="cr-tasto"></button>';
+      const casaGrande = '<div class="cr-casa"><span class="cr-nome">Casa</span><b class="cr-temp"></b>'+sotto+stato+tasto+'</div>';
+      const anello = '<div class="cr-casa"><div class="cr-anello"><svg viewBox="0 0 300 270" aria-hidden="true"><path class="fondo" pathLength="100" d="M62 238A124.45 124.45 0 1 1 238 238"/><path class="pieno" pathLength="100" d="M62 238A124.45 124.45 0 1 1 238 238"/><circle class="punto" r="7"/></svg>'+
+        '<div><span class="cr-nome">Casa</span><b class="cr-temp"></b><span class="cr-imp"></span><span class="cr-f">'+FIAMMELLA+'</span></div></div><div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span></div>'+tasto+'</div>';
+      const stanzetta = '<div class="cr-st"><div class="cr-capo"><span class="cr-n"></span><span class="cr-f">'+FIAMMELLA+'</span></div><b class="cr-t"></b><span class="cr-u">'+gocciaCr+'<span></span></span></div>';
+      cr.className = "cr-box s-"+stile+(n>6?" tante":"")+(n?"":" sola");
+      cr.style.setProperty("--in-piedi", n>6 ? 3 : Math.max(1, Math.min(2,n)));
+      cr.style.setProperty("--sdraiato", n>5 ? Math.ceil(n/2) : Math.max(1,n));
+      const gruppo = '<div class="cr-stanze">'+stanzetta.repeat(n)+'</div>';
+      cr.innerHTML = stile==="anello" ? ora+anello+gruppo : stile==="orologio" ? '<div class="cr-due">'+ora+casaGrande+'</div>'+gruppo : ora+casaGrande+gruppo;
+      cr.querySelectorAll(".cr-st").forEach((s,k)=>{s.querySelector(".cr-n").textContent = altre[k].nome; s.classList.toggle("libera", altre[k].libera)});
+      cr.querySelector(".cr-tasto").onclick = e => {e.stopPropagation(); tocca("casa")};
+    }
+    cr.classList.toggle("sdraiato", innerWidth>innerHeight);
+    const q = sel => cr.querySelector(sel), scrivi = (e,t) => {if(e && e.textContent!==t) e.textContent = t};
+    const um = a => a===null||a===undefined ? "--" : Math.round(a)+"%";
+    scrivi(q(".cr-ora"), quando[0]); scrivi(q(".cr-data"), quando[1]);
+    scrivi(q(".cr-temp"), gradiCr(x.temp));
+    scrivi(q(".cr-casa .cr-um"), "Umidità "+um(x.umidita));
+    scrivi(q(".cr-imp"), "impostata "+gradiCr(centrale.impostata));
+    scrivi(q(".cr-detto"), x.fiamma ? "Riscaldamento acceso" : "Riscaldamento spento");
+    const casa = q(".cr-casa"), tasto = q(".cr-tasto"), si = x.acceso || lampi[x.id]>Date.now();
+    casa.classList.toggle("scalda", !!x.fiamma);
+    tasto.hidden = x.azione==="niente"; tasto.classList.toggle("si", !!si); tasto.setAttribute("aria-pressed", !!si); scrivi(tasto, testoTasto(x));
+    const pieno = q(".cr-anello .pieno");
+    if(pieno){
+      const quota = t => Math.max(0, Math.min(1, ((t===null||t===undefined ? 5 : t)-5)/25));
+      pieno.style.strokeDasharray = quota(x.temp)*100+" 100";
+      const a = (135+270*quota(centrale.impostata))*Math.PI/180, punto = q(".cr-anello .punto");
+      punto.setAttribute("cx", (150+124.45*Math.cos(a)).toFixed(1)); punto.setAttribute("cy", (150+124.45*Math.sin(a)).toFixed(1));
+    }
+    cr.querySelectorAll(".cr-st").forEach((s,k)=>{
+      const a = altre[k]; s.classList.toggle("scalda", a.fiamma); s.classList.toggle("rotto", a.guasto);
+      scrivi(s.querySelector(".cr-t"), gradiCr(a.temp)); scrivi(s.querySelector(".cr-u span"), a.guasto ? "non risponde" : um(a.umidita));
+    });
   };
   // il tempo che rimane: l'ora di fine si fissa quando arriva il dato, poi scorre da sola
   const arrivate = lista => lista.map(x=>(x.fine = x.resta ? Date.now()+x.resta*1000 : null, x));
@@ -9315,7 +9507,12 @@ SCHERMO_EXTRA = r"""<style>
     }
     if(b.children[3].textContent!==testo) b.children[3].textContent = testo;
   });
-  setInterval(()=>{if(!riposo.hidden && !carte.hidden) conta()},200);
+  setInterval(()=>{if(riposo.hidden) return;
+    if(!carte.hidden) conta();
+    else if(cr && stanze[0]){const x = stanze[0];
+      if(x.acceso && x.fine && x.fine<=Date.now()){x.acceso = false; x.fine = null; disegnaCentrale()}    // scaduto
+      else{const t = cr.querySelector(".cr-tasto"), v = testoTasto(x); if(t && t.textContent!==v) t.textContent = v}}
+  },200);
   const tocca = async id => {
     const x = stanze.find(y=>y.id===id);
     if(!x || x.azione==="niente" || inCorso[id]) return;
@@ -9361,6 +9558,11 @@ SCHERMO_EXTRA = r"""<style>
       ore.style.fontSize = (inPiedi ? (ora.length>5 ? 200 : 285) : (ora.length>5 ? 390 : 540))*u+"px"; giorno.style.fontSize = (inPiedi ? 40 : 56)*u+"px"; giorno.style.marginTop = 14*u+"px";
       disegnaStanze();
     }
+    if(conStanze && centrale && stileRiposo!=="prima" && stanze[0] && stanze[0].id==="casa"){
+      const data = d.toLocaleDateString("it-IT",{timeZone:"UTC", weekday:"long", day:"numeric", month:"long"});
+      quando = [ora, data.charAt(0).toUpperCase()+data.slice(1)];
+      riposo.classList.add("cr"); carte.hidden = true; quadrante.hidden = true; disegnaCentrale();
+    }else senzaCentrale();
     const chiave = JSON.stringify(gradi.map(x=>[x.nome,x.sotto]));
     if(chiave!==disegnate){        // i riquadri si rifanno solo se cambiano i nomi
       disegnate = chiave;
@@ -9388,6 +9590,10 @@ SCHERMO_EXTRA = r"""<style>
     radice.classList.toggle("verticale", innerHeight>innerWidth);
   };
   addEventListener("resize", ()=>misura());
+  if(!("app" in document.documentElement.dataset) && "tocco" in document.documentElement.dataset){
+    const eraAlto = innerHeight>innerWidth; let dopoGiro = null;
+    addEventListener("resize", ()=>{clearTimeout(dopoGiro); dopoGiro = setTimeout(()=>{if((innerHeight>innerWidth)!==eraAlto) location.reload()}, 800)});
+  }
   let conf = null, versione = null, ultimoTocco = Date.now(), ultimoGiro = Date.now(), sveglio = 0, urgente = false, ricaricato = new Date().getDate();
   const icone = {termostato:()=>{const s = el("span"); s.innerHTML = TERMOMETRO; return s}, energia:()=>{const s = el("span"); s.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>'; return s},
     allarme:()=>disegnoAllarme("chiuso",28),
@@ -9603,7 +9809,7 @@ SCHERMO_EXTRA = r"""<style>
     suggerisci = () => {come.hidden = false; clearTimeout(viaCome); viaCome = setTimeout(()=>come.hidden = true, 3000)};
     riposo.addEventListener("pointerdown", e=>{
       molla();
-      if(!e.isPrimary || e.target.closest(".stanze button")) return;      // le stanze si accendono con un tocco
+      if(!e.isPrimary || e.target.closest(".stanze button, .cr-tasto")) return;      // le stanze si accendono con un tocco
       da = [e.clientX, e.clientY];
       cerchio.style.left = e.clientX/scala+"px"; cerchio.style.top = e.clientY/scala+"px"; cerchio.hidden = false;
       attesa = setTimeout(()=>{
@@ -9674,6 +9880,8 @@ SCHERMO_EXTRA = r"""<style>
       document.documentElement.dataset.tema = j.tema;
       if(nellaApp && j.termo) document.documentElement.dataset.termo = j.termo;
       if(j.stile_tasti) document.documentElement.dataset.stile_tasti = j.stile_tasti;
+      if(j.stile_centrale) document.documentElement.dataset.stile_centrale = j.stile_centrale;
+      centrale = j.centrale||null; stileRiposo = j.riposo||"prima";
       if(!nellaApp && j.stile_allarme) document.documentElement.dataset.stile_allarme = j.stile_allarme;
       if(j.colonne && document.documentElement.dataset.colonne!==j.colonne){document.documentElement.dataset.colonne = j.colonne; impagina()}
       if(j.urgente && !urgente){ripasso = 0; lascia(); scopriPagina(); chiudiFinestre(); buio.hidden = true; riposo.hidden = true}
@@ -11544,7 +11752,57 @@ html[data-colonne="3"] #zone{grid-template-columns:repeat(auto-fit,minmax(max(mi
 .valv-tasti{display:flex;flex-wrap:wrap;gap:8px} .valv-tasti .btn{flex:1 1 96px;min-width:0;white-space:nowrap;padding-left:4px!important;padding-right:4px!important}
 .vc-piede{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:18px;border-top:1px solid var(--linea);padding-top:8px;font-size:calc(12px + var(--piu,0px));color:var(--muto)} .vc-piede .rosso-t{color:var(--rosso);font-weight:700}
  .c.grande{grid-column:1/-1} @media (min-width:640px){.c.grande{grid-column:span 2}}
- .tasti-app{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:16px;align-items:start;margin-bottom:18px}
+ .anteprima-centrale{position:relative;width:100%;height:96px;border-radius:12px;background:#0f1628;overflow:hidden}
+.anteprima-centrale i{position:absolute;display:block;border-radius:5px;background:#2b3858}
+.anteprima-centrale i.c{background:linear-gradient(180deg,#ffd97a,#f6b93a)} .anteprima-centrale i.o{background:#8d9ac0}
+.anteprima-centrale i.a{background:none;border:5px solid #f6b93a;border-radius:50%}
+/* termostato in centralizzato: Casa e le altre stanze in sola lettura */
+html[data-tocco] #zone.cz{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:stretch;justify-content:center;gap:14px}
+html[data-tocco] #zone.cz>.zona.centrale{flex:0 0 36%;width:auto;min-width:0;max-width:none;min-height:0;margin:0;justify-content:center}
+html[data-tocco] #zone.cz.cz-sola>.zona.centrale{flex:0 1 560px}
+html[data-tocco] #zone.cz .comanda-tutte{display:none}
+html[data-tocco].verticale #zone.cz{flex-direction:column}
+html[data-tocco].verticale #zone.cz>.zona.centrale{flex:0 0 auto}
+.cz-stanze{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px}
+.cz-titolo{margin:0;padding:2px 6px;font-weight:700;font-size:15px;color:var(--muto2)}
+.cz-griglia{flex:1;min-height:0;display:grid;grid-template-columns:repeat(var(--col,2),minmax(0,1fr));grid-auto-rows:minmax(118px,1fr);gap:12px;overflow:auto}
+.cz-stanza{container-type:size;box-sizing:border-box;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr) auto auto;grid-template-areas:"nome f" "temp temp" "um stato" "eta eta";align-items:center;column-gap:8px;padding:10px 14px;border-radius:18px;background:var(--card);border:1px solid var(--linea);color:var(--testo)}
+.cz-stanza.scalda{border-color:rgba(255,157,54,.7);background:color-mix(in srgb,#ff8a1f 14%,var(--card))}
+.cz-stanza.rotto{border-color:#e0574f}
+.cz-nome{grid-area:nome;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:700;font-size:clamp(14px,min(9cqw,15cqh),24px)}
+.cz-f{grid-area:f;display:flex} .cz-f svg{width:clamp(18px,min(10cqw,17cqh),30px);height:auto}
+.cz-f .fuori{fill:none;stroke:#6c789c;stroke-width:2} .cz-f .dentro{fill:none}
+.cz-stanza.scalda .cz-f .fuori{fill:#ff9d36;stroke:none} .cz-stanza.scalda .cz-f .dentro{fill:#ffd66b}
+.cz-temp{grid-area:temp;justify-self:center;align-self:center;font-weight:200;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:clamp(30px,min(27cqw,40cqh),96px)}
+.cz-um{grid-area:um;display:flex;align-items:center;gap:4px;font-weight:700;color:var(--muto2);font-size:clamp(12px,min(8cqw,12cqh),19px)}
+.cz-um svg{width:.65em;height:.9em;fill:#5aa7ff}
+.cz-stato{grid-area:stato;justify-self:end;white-space:nowrap;font-weight:700;color:var(--muto2);font-size:clamp(12px,min(8cqw,12cqh),19px)}
+.cz-stato.caldo{color:var(--accento)} .cz-stato.ko{color:#ff7b72}
+.cz-eta{grid-area:eta;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:center;color:var(--muto2);opacity:.8;font-size:clamp(10px,6cqw,13px)}
+@container (max-height:136px){.cz-eta{display:none}}
+/* elenco: una riga per stanza */
+html[data-stile_centrale="elenco"] .cz-griglia{grid-template-columns:repeat(var(--colriga,1),minmax(0,1fr));grid-auto-rows:minmax(66px,1fr);gap:8px}
+html[data-stile_centrale="elenco"] .cz-stanza{grid-template-columns:minmax(0,1fr) auto auto auto;grid-template-rows:1fr 1fr;grid-template-areas:"nome um temp f" "eta um temp f";column-gap:clamp(8px,3cqw,30px);padding:4px 16px}
+html[data-stile_centrale="elenco"] .cz-nome{align-self:end;font-size:clamp(15px,min(5cqw,30cqh),26px)}
+html[data-stile_centrale="elenco"] .cz-eta{display:block;align-self:start;text-align:left}
+html[data-stile_centrale="elenco"] .cz-temp{font-size:clamp(28px,min(12cqw,60cqh),70px)}
+html[data-stile_centrale="elenco"] .cz-um{font-size:clamp(12px,min(4cqw,24cqh),20px)}
+html[data-stile_centrale="elenco"] .cz-f svg{width:clamp(18px,min(7cqw,38cqh),36px)}
+html[data-stile_centrale="elenco"] .cz-stato{display:none}
+html[data-stile_centrale="elenco"] .cz-stato.ko{display:block;grid-area:eta;justify-self:start;align-self:start;font-size:13px}
+html[data-stile_centrale="elenco"] .cz-stato.ko+.cz-eta{display:none}
+/* Casa in alto: solo sul monitor in orizzontale, altrove vale Riquadri */
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto{flex-direction:column}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto>.zona.centrale{flex:1 1 0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr repeat(7,auto) 1fr;column-gap:24px}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto>.zona.centrale::before{content:"";grid-column:2;grid-row:1}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto>.zona.centrale>*{grid-column:2;justify-self:center}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto>.zona.centrale>h3{font-size:calc(var(--alto,720px)*.036)}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto>.zona.centrale>.azioni{justify-self:stretch}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz.cz-alto>.zona.centrale>.manopola{grid-column:1;grid-row:1/-1;align-self:center;width:100%;max-width:min(440px,calc(var(--alto,720px)*.42))}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz-alto .cz-stanze{flex:0 0 auto}
+html[data-tocco][data-stile_centrale="alto"]:not([data-app]):not(.verticale) #zone.cz-alto .cz-griglia{flex:none;grid-template-columns:repeat(var(--colalto,4),minmax(0,1fr));grid-auto-rows:clamp(104px,calc(var(--alto,720px)*.18),170px)}
+@media (max-width:600px){.cz-griglia{grid-template-columns:repeat(2,minmax(0,1fr))} html[data-stile_centrale="elenco"] .cz-griglia{grid-template-columns:1fr}}
+.tasti-app{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:16px;align-items:start;margin-bottom:18px}
  .tasti-app .tk{background:var(--card);border:1px solid var(--linea);border-radius:24px;padding:14px;min-width:0}
  .tasti-app .tk h3{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 4px 12px;font-size:17px;font-weight:800;letter-spacing:0;text-transform:none;color:var(--testo)}
  .tasti-app .tk h3 span{min-width:0;overflow-wrap:anywhere} .tasti-app .tk h3 small{flex:none;font-size:13px;font-weight:700;color:var(--muto2)}
@@ -13457,11 +13715,12 @@ function impagina(){
     riquadro.append(tacche, altre);
   }
   tacche.hidden = altre.hidden = true;
-  f.classList.remove("pagine"); f.style.height = l.style.transform = l.style.transition = "";
+  f.classList.remove("pagine"); f.style.height = l.style.height = l.style.transform = l.style.transition = "";
   for(const c of carte) c.style.minHeight = "";
   for(const d of dial) d.style.maxWidth = "";
   l.classList.remove("stretta");
   sfoglia.quante = 1; sfoglia.passi = [0];
+  if(l.classList.contains("cz")){sfoglia.ora = 0; adattaCentrale(l); return}
   if(carte.length<=n || !l.offsetHeight){if(carte.length<=n) sfoglia.ora = 0; return}
   // si sfoglia solo se le righe hanno proprio n schede e una riga intera sta nello schermo
   if(carte[n-1].offsetTop!==carte[0].offsetTop || carte[n].offsetTop===carte[0].offsetTop) return;
@@ -14252,6 +14511,51 @@ function cartaZona(z){
   return c;
 }
 
+// Centralizzato su app e touchscreen: Casa comanda, le altre stanze si leggono soltanto
+const FIAMMA_STANZA = '<svg viewBox="-1 -1 26 32" aria-hidden="true"><path class="fuori" d="M12 0C13 6 21 9 21 18a9 9 0 0 1-18 0C3 13 6 10 8 8c0 4 2 5 3 5C9 8 10 3 12 0Z"/><path class="dentro" d="M12 13c1 4 5 5 5 9a5 5 0 0 1-10 0c0-4 4-5 5-9Z"/></svg>';
+function stanzaLettura(z){
+  const rotto = z.guasto.length>0, d = dati.dispositivi.find(d=>d.id===z.sensore), tardi = d && d.ritardo;
+  const [stato, classe] = rotto ? ["⚠ Non risponde","ko"] : !z.buono ? ["Sensore in attesa","ko"] : tardi ? ["⚠ Dato vecchio","ko"]
+    : z.gelo ? ["Antigelo","caldo"] : z.libera ? ["Solo lettura",""] : z.fiamma ? ["Acceso","caldo"] : ["Spento",""];
+  const c = el("div","","cz-stanza"+(z.fiamma && !rotto?" scalda":"")+(classe==="ko"?" rotto":"")), f = el("span","","cz-f");
+  c.dataset.nome = z.nome; if(!z.libera) f.innerHTML = FIAMMA_STANZA;
+  const um = el("span","","cz-um");
+  if(z.buono && z.umidita!==null && z.umidita!==undefined){um.innerHTML = '<svg viewBox="0 0 16 22" aria-hidden="true"><path d="M8 1C11 7 15 10 15 14.5a7 6.5 0 0 1-14 0C1 10 5 7 8 1Z"/></svg>'; um.append(Math.round(z.umidita)+"%")}
+  c.append(el("span",z.nome,"cz-nome"), f, el("b",z.buono ? gradi(z.temp) : "--","cz-temp"), um, el("span",stato,"cz-stato "+classe),
+    el("span", d && d.eta!==null ? "Aggiornato "+fa(d.eta) : "", "cz-eta"));
+  return c;
+}
+function sezioneStanze(t){
+  const lista = [...t.zone.filter(z=>!z.centrale), ...t.liberi];
+  if(!lista.length) return null;
+  const s = el("div","","cz-stanze"), g = el("div","","cz-griglia"), n = lista.length;
+  g.style.setProperty("--col", n<=1 ? 1 : n<=4 ? 2 : n<=9 ? 3 : 4);
+  g.style.setProperty("--colriga", n>6 ? 2 : 1);
+  g.style.setProperty("--colalto", n>6 ? Math.ceil(n/2) : Math.max(4,n));
+  g.append(...lista.map(stanzaLettura));
+  s.append(el("p","Le altre stanze","cz-titolo"), g);
+  return s;
+}
+// sul monitor in orizzontale tutto sta in una schermata: in verticale e nell'app si scorre
+function adattaCentrale(l){
+  const d = document.documentElement, casa = l.querySelector(":scope > .zona.centrale");
+  if(!casa || d.hasAttribute("data-app") || d.classList.contains("verticale")) return;
+  let cima = 0; for(let e=l; e; e=e.offsetParent) cima += e.offsetTop;
+  const scala = parseFloat(d.style.zoom) || 1, barra = $("#barra-tocco");
+  const libero = innerHeight/scala - cima - (barra && !barra.hidden ? barra.offsetHeight : 0) - 14;
+  // Casa in alto solo se lo schermo e abbastanza alto, altrimenti vale Riquadri
+  l.classList.toggle("cz-alto", libero>=460);
+  if(libero<260) return;
+  l.style.height = libero+"px";
+  const manopola_ = casa.querySelector(".manopola"), avanza = () => casa.scrollHeight - casa.clientHeight;
+  if(d.dataset.stile_centrale==="alto" && avanza()>40) l.classList.remove("cz-alto");
+  for(let giro=0; giro<3 && manopola_ && avanza()>1; giro++){
+    if(giro) l.classList.add("stretta");
+    manopola_.style.maxWidth = Math.max(130, manopola_.offsetWidth - Math.ceil(avanza()*1.15))+"px";
+  }
+  if(avanza()>2){l.style.height = ""; l.classList.remove("stretta"); if(manopola_) manopola_.style.maxWidth = ""}    // schermo piccolo: si scorre
+}
+
 function elencoZone(){
   const t = dati.termostato, testa = $("#generale"), l = $("#zone"); if(!testa || !l) return;
   if(dito || sfoglia.mossa || Object.keys(daMandare).length || document.querySelector("#zone .gira, #generale .gira")) return;    // non ridisegnare sotto il dito
@@ -14287,8 +14591,13 @@ function elencoZone(){
   if(muta || (t.accesa && !t.caldaia.length))
     g.append(el("div", muta?"⚠ Il relè della caldaia non risponde":"⚠ Manca il relè della caldaia", "avviso-caldaia"));
   testa.replaceChildren(g);
-  const libere = t.centralizzato ? [] : t.liberi;
-  l.replaceChildren(...(t.centralizzato?[cartaCasa()]:[]), ...t.zone.map(cartaZona), ...libere.map(cartaZona));
+  const libere = t.centralizzato ? [] : t.liberi, comando = TOCCO && t.centralizzato;
+  l.classList.toggle("cz", comando);
+  if(comando){
+    const stanze_ = sezioneStanze(t);
+    l.classList.toggle("cz-sola", !stanze_);
+    l.replaceChildren(...[cartaCasa(), stanze_].filter(Boolean));
+  }else l.replaceChildren(...(t.centralizzato?[cartaCasa()]:[]), ...t.zone.map(cartaZona), ...libere.map(cartaZona));
   if(!t.zone.length && !libere.length) l.append(el("div","Aggiungi la prima stanza: scegli un sensore di temperatura e le sue valvole.","riquadro"));
   const via = $("#rimuovi-stanza"); if(via) via.hidden = !t.zone.length && !libere.length;
   impagina();
@@ -15539,10 +15848,47 @@ function paginaAspetto(){
     b.onclick = () => {dati_.stile_tasti = chiave; salvaAspetto("stile_tasti",chiave); $("#vista").replaceChildren(); disegna()};
     gk.append(b);
   }
-  $("#vista").append(hs, riquadroScreensaver(), h,g,hk,spiegaK,gk,ht,spiega,gt,ha,spiegaA,ga,hm,gm,riga,h2,forme);
+  const hc = el("h2","Modalità "); hc.append(el("span","centrale","giallo"));
+  const spiegaC = el("div","Valgono con il termostato in Centralizzato, nell'app e sul touchscreen di Raptor Hub. Computer e telefono senza app restano come sono. Lo screensaver deve essere «Orologio e termostati».","muto"); spiegaC.style.marginBottom = "12px";
+  const centrali = [hc, spiegaC, ...scelteCentrale()];
+  $("#vista").append(hs, riquadroScreensaver(), h,g,hk,spiegaK,gk,...centrali,ht,spiega,gt,ha,spiegaA,ga,hm,gm,riga,h2,forme);
   for(const [chiave,a] of anteprime) disegnoStatoAllarme(chiave, finta, a);
   paginaIcone();
   $("#vista").append(riquadroVociMenu());
+}
+
+// le anteprime sono piccoli schemi: ogni pezzo e [sinistra, alto, largo, altezza, tipo] in percentuale
+const SCHEMI = (()=>{
+  const fila = y => [0,1,2,3].map(k=>[4+k*24, y, 20, 22, "s"]);
+  return {
+    stile_centrale: {riquadri:["Riquadri",[[4,8,36,84,"c"],[44,8,25,40,"s"],[72,8,25,40,"s"],[44,52,25,40,"s"],[72,52,25,40,"s"]]],
+      elenco:["Elenco",[[4,8,36,84,"c"],[44,10,52,15,"s"],[44,32,52,15,"s"],[44,54,52,15,"s"],[44,76,52,15,"s"]]],
+      alto:["Casa in alto (solo monitor in orizzontale)",[[4,8,92,56,"c"],...fila(70)]]},
+    riposo_app: {casa:["Casa grande",[[34,8,32,9,"o"],[20,28,60,30,"c"],...fila(70)]],
+      anello:["Anello",[[34,5,32,9,"o"],[35,20,30,40,"a"],[10,66,80,7,"s"],[10,78,80,7,"s"],[10,90,80,7,"s"]]],
+      prima:["Come prima",[[15,22,70,26,"o"],[4,70,30,22,"s"]]]},
+    riposo_monitor: {prima:["Come prima",[[18,14,64,42,"o"],[35,70,30,22,"s"]]],
+      casa:["Casa grande",[[4,8,18,9,"o"],[25,24,50,38,"c"],...fila(70)]],
+      anello:["Anello",[[4,8,18,9,"o"],[10,26,32,62,"a"],[52,28,44,10,"s"],[52,44,44,10,"s"],[52,60,44,10,"s"],[52,76,44,10,"s"]]],
+      orologio:["Orologio e Casa",[[5,22,42,28,"o"],[55,16,40,40,"c"],...fila(70)]]}
+  };
+})();
+function scelteCentrale(){
+  const pezzi = [];
+  for(const [voce,titolo] of [["stile_centrale","Pagina del termostato"],["riposo_app","Screensaver nell'app"],["riposo_monitor","Screensaver sul touchscreen"]]){
+    const scelto = document.documentElement.dataset[voce], g = el("div","","temi stili-termo stili-centrale");
+    g.dataset.voce = voce;
+    for(const [chiave,[nome,forme_]] of Object.entries(SCHEMI[voce])){
+      const b = el("button","","tema stile-centrale"+(scelto===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", scelto===chiave);
+      const a = el("div","","anteprima-centrale"); a.setAttribute("aria-hidden","true");
+      for(const [x,y,w,h_,tipo] of forme_){const i = el("i","",tipo); i.style.cssText = "left:"+x+"%;top:"+y+"%;width:"+w+"%;height:"+h_+"%"; a.append(i)}
+      b.append(a, el("span",nome+(scelto===chiave?" · in uso":"")));
+      b.onclick = () => {document.documentElement.dataset[voce] = chiave; salvaAspetto(voce,chiave); $("#vista").replaceChildren(); disegna()};
+      g.append(b);
+    }
+    pezzi.push(el("h3",titolo,"sotto-titolo"), g);
+  }
+  return pezzi;
 }
 
 function paginaIcone(){
