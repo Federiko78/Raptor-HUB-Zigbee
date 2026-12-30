@@ -1260,10 +1260,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.38"
+VERSIONE = "0.2.39"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.39", [
+        ("corretto", "Touchscreen di Raptor Hub: le grafiche dei tasti di Luci e Prese (Piastrelle, Righe, Tasti tondi) ora valgono anche lì, non solo nell'app. Si scelgono sempre in Impostazioni, Aspetto."),
+    ]),
     ("0.2.38", [
         ("nuovo", "App, Luci e Prese: tasti molto più grandi, con tre grafiche da scegliere in Impostazioni, Aspetto: Piastrelle, Righe con interruttore e Tasti tondi. C'è anche «Come prima»."),
         ("migliorato", "App: il cursore della luminosità è più grande, e ogni tasto di una multipresa dice se è acceso o spento."),
@@ -9670,7 +9673,7 @@ SCHERMO_EXTRA = r"""<style>
       disegnaBarra();
       document.documentElement.dataset.tema = j.tema;
       if(nellaApp && j.termo) document.documentElement.dataset.termo = j.termo;
-      if(nellaApp && j.stile_tasti) document.documentElement.dataset.stile_tasti = j.stile_tasti;
+      if(j.stile_tasti) document.documentElement.dataset.stile_tasti = j.stile_tasti;
       if(!nellaApp && j.stile_allarme) document.documentElement.dataset.stile_allarme = j.stile_allarme;
       if(j.colonne && document.documentElement.dataset.colonne!==j.colonne){document.documentElement.dataset.colonne = j.colonne; impagina()}
       if(j.urgente && !urgente){ripasso = 0; lascia(); scopriPagina(); chiudiFinestre(); buio.hidden = true; riposo.hidden = true}
@@ -12823,7 +12826,7 @@ function scheda(d, gruppo){
 // ------- Luci e Prese nell'app: tasti grandi, con la grafica scelta in Aspetto
 const STILI_TASTI = [["piastrelle","Piastrelle"],["righe","Righe con interruttore"],["tondi","Tasti tondi"],["prima","Come prima"]];
 const stileTasti = () => {const s = document.documentElement.dataset.stile_tasti; return STILI_TASTI.some(x=>x[0]===s) ? s : "piastrelle"};
-const tastiNellApp = () => document.documentElement.hasAttribute("data-app") && (pagina==="luci" || pagina==="prese") && stileTasti()!=="prima";
+const tastiGrandi = () => document.documentElement.hasAttribute("data-tocco") && (pagina==="luci" || pagina==="prese") && stileTasti()!=="prima";
 function schedaTasti(d, stile){
   const c = el("div","","tk"+(d.ok?"":" ko")), tanti = d.interruttori.length>1;
   const solaUsb = d.interruttori.filter(x=>x.nome.startsWith("switch_usb")).length===1;
@@ -12867,7 +12870,7 @@ function schedaTasti(d, stile){
 function sezione(prima, gialla, elenco){
   if(!elenco.length) return;
   const h = el("h2",prima+" "); h.append(el("span",gialla,"giallo"));
-  if(tastiNellApp()){
+  if(tastiGrandi()){
     const t = el("div","","tasti-app"); t.append(...elenco.map(d=>schedaTasti(d, stileTasti())));
     $("#vista").append(h,t); return;
   }
@@ -15526,7 +15529,7 @@ function paginaAspetto(){
     ga.append(b);
   }
   const hk = el("h2","Tasti "); hk.append(el("span","luci e prese","giallo"));
-  const spiegaK = el("div","La grafica dei tasti di Luci e Prese nell'app del telefono e del tablet. Monitor, telefono senza app e computer restano come sono.","muto"); spiegaK.style.marginBottom = "12px";
+  const spiegaK = el("div","La grafica dei tasti di Luci e Prese sul touchscreen di Raptor Hub e nell'app. Telefono senza app e computer restano come sono.","muto"); spiegaK.style.marginBottom = "12px";
   const gk = el("div","","temi stili-termo stili-tasti"), tastiInUso = stileTasti();
   for(const [chiave,nome] of STILI_TASTI){
     const b = el("button","","tema stile-tasti"+(tastiInUso===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", tastiInUso===chiave);
