@@ -1334,10 +1334,16 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.41"
+VERSIONE = "0.2.42"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.42", [
+        ("corretto", "Screensaver: se il riscaldamento è acceso, da programma, a mano o dal monitor, il tasto dice «Tocca per spegnere». Prima diceva «Tocca per scaldare» anche mentre scaldava."),
+        ("migliorato", "«Tocca per spegnere» spegne e resta spento finché non lo riaccendi, dallo screensaver o dal termostato. Sotto il tasto compare «programma fermo»."),
+        ("migliorato", "Tasto del riscaldamento più grande: quadrato e arancione nell'app, accanto alla temperatura sul touchscreen."),
+        ("nuovo", "Touchscreen: per uscire dallo screensaver si tiene premuto, come nell'app. Si disattiva in Aspetto e screensaver."),
+    ]),
     ("0.2.41", [
         ("corretto", "Monitor DSI girato: ora gira davvero anche il tocco. Serve una volta sola rilanciare abilita-sistema.sh (la scheda Uscita DSI te lo ricorda)."),
         ("corretto", "Monitor DSI: nella sua scheda c'è la scelta Mouse, e di partenza è «Solo touch», senza freccia sullo schermo."),
@@ -4799,6 +4805,15 @@ def in_pausa(z, ora):
     return ora < z.get("pausa", 0)
 
 
+PAUSA_SENZA_FINE = 4102444800        # spenta dal monitor: resta cosi finche non la riaccendi
+
+
+def acceso_ora(z, stanze, ora):
+    """Il tasto dello screensaver dice "spegnere": accesa da li, oppure il termostato sta chiedendo caldo
+    (dal programma o dalla temperatura messa a mano). L'antigelo non conta: quello non si spegne da qui."""
+    return acceso_dal_tocco(z, ora) or (not in_pausa(z, ora) and any(normali.get(i) for i in stanze))
+
+
 def senza_ritocchi(z):
     """Un comando nuovo cancella i ritocchi temporanei, a mano o dal monitor."""
     for chiave in ("forzata", "tocco", "pausa"):
@@ -8063,7 +8078,7 @@ SCHERMO_BASE = {"attivo": False, "sezioni": ["termostato", "allarme", "energia"]
                 "saver": "orologio", "sensori": [], "nomi": {}, "foto_ogni": 30, "foto_ora": True, "foto_temp": False,
                 "tema": "", "grafico": "", "colonne": "4",
                 "uscita": "hdmi", "uscite": {}, "scorri": "subito", "suono": True, "click": 1, "volume": 70, "audio": "jack",
-                "stanze": None, "tocco": {}}      # stanze None = tutte, fino al massimo; "" = come il pannello, finche non se ne sceglie uno per il monitor
+                "stanze": None, "tocco": {}, "tenuto": True}      # tenuto: sul touchscreen si tiene premuto; stanze None = tutte, fino al massimo; "" = come il pannello, finche non se ne sceglie uno per il monitor
 SCREENSAVER = ("nero", "orologio", "temperature", "foto", "termostati")
 STANZE_SALVASCHERMO = 6
 AZIONI_TOCCO = ("scalda", "scenario", "niente")
@@ -8206,22 +8221,25 @@ def carte_stanze():
     st, ora = stato_termostato(), time.time()
     zone = {z["id"]: z for z in termostato["zone"]}
 
-    def carta(z, ident, nome, sensore, fiamma, vera, riscalda):
+    def carta(z, ident, nome, sensore, fiamma, vera, riscalda, stanze=()):
+        dal_tocco = acceso_dal_tocco(vera, ora)
         return {"id": ident, "nome": nome, "sensore": sensore, "temp": z.get("temp") if z.get("buono", True) else None,
-                "umidita": z.get("umidita") if z.get("buono", True) else None, "fiamma": bool(fiamma), "acceso": acceso_dal_tocco(vera, ora),
-                "resta": round(vera["tocco"]["fino"] - ora, 2) if acceso_dal_tocco(vera, ora) else None,
+                "umidita": z.get("umidita") if z.get("buono", True) else None, "fiamma": bool(fiamma),
+                "acceso": bool(riscalda and acceso_ora(vera, stanze, ora)),
+                "resta": round(vera["tocco"]["fino"] - ora, 2) if dal_tocco else None,
+                "fino": vera["tocco"]["fino"] if dal_tocco else None, "fermo": in_pausa(vera, ora),
                 "puo_scaldare": riscalda}
 
     if st["centralizzato"]:                     # comanda Casa: una scheda sola, col sensore di riferimento
         casa = st["casa"]
         rif = next((z for z in st["zone"] if z.get("centrale")), None) or (st["zone"] or [{}])[0]
         dati = {"temp": rif.get("temp"), "umidita": rif.get("umidita"), "buono": rif.get("buono", False)}
-        return [carta(dati, "casa", "Casa", "", casa["fiamma"], termostato["casa"], bool(st["zone"]))]
+        return [carta(dati, "casa", "Casa", "", casa["fiamma"], termostato["casa"], bool(st["zone"]), list(zone))]
     carte = []
     for z in st["zone"]:
         vera = zone[z["id"]]
         carte.append(carta(z, z["id"], z["nome"], z["sensore"], z["fiamma"], vera,
-                           bool(vera.get("chiama", True) or vera["rele"] or vera.get("testine"))))
+                           bool(vera.get("chiama", True) or vera["rele"] or vera.get("testine")), [z["id"]]))
     for z in st["liberi"]:                      # sensori senza stanza: si vedono, ma non hanno niente da accendere
         carte.append(carta(z, z["id"], nome_stanza(z["nome"]), z["sensore"], False, {}, False))
     return carte
@@ -8309,14 +8327,14 @@ def api_tocco_stanza(x: UnTocco, x_casa: str = Header(default="")):
         ora = time.time()
         prossimo = obiettivo_programma(z, ora)[1]
         fino = ora + cosa["minuti"] * 60 if cosa["minuti"] else prossimo[0] if prossimo else ora + 7200
-        if acceso_dal_tocco(z, ora):
-            del z["tocco"]
-            # se anche senza il tocco starebbe scaldando, la si ferma davvero per lo stesso tempo
+        if acceso_ora(z, [y["id"] for y in termostato["zone"]] if casa else [z["id"]], ora):
+            z.pop("tocco", None)
+            # se anche senza il tocco starebbe scaldando (programma o a mano), resta spenta finche non la riaccendi
             voluta = obiettivo_programma(z, ora)[0]
             rif = riferimento()
             sensori = [rif["sensore"]] if casa and rif else [y["sensore"] for y in termostato["zone"]] if casa else [z["sensore"]]
             if voluta is not None and any(ok and t < voluta for t, _, ok in map(letture, sensori)):
-                z["pausa"] = fino
+                z["pausa"] = PAUSA_SENZA_FINE
             annota("termostato", f"{carta['nome']}: spenta dal monitor")
         else:
             z.pop("pausa", None)
@@ -8349,6 +8367,7 @@ class Screensaver(BaseModel):
     dalle: str = "23:00"
     alle: str = "07:00"
     stanze: list[str] | None = None             # se manca restano quelle di prima
+    tenuto: bool | None = None                  # sul touchscreen si esce tenendo premuto
     tocco: dict[str, SceltaTocco] | None = None  # solo le stanze cambiate
 
 
@@ -8399,7 +8418,8 @@ def api_salva_screensaver(x: Screensaver, x_casa: str = Header(default="")):
     FILE_SCHERMO.write_text(json.dumps(dict(conf_schermo(), orologio=True, fermo=x.fermo, secondi=min(900, max(10, x.secondi)),
                                             saver=x.saver, sensori=sensori, nomi=nomi, foto_ogni=x.foto_ogni, foto_ora=x.foto_ora,
                                             foto_temp=x.foto_temp, notte=x.notte, dalle=x.dalle, alle=x.alle,
-                                            stanze=stanze, tocco=tocco)), encoding="utf-8")
+                                            stanze=stanze, tocco=tocco,
+                                            tenuto=conf_schermo()["tenuto"] if x.tenuto is None else x.tenuto)), encoding="utf-8")
     return {"ok": True}
 
 
@@ -9354,9 +9374,33 @@ SCHERMO_EXTRA = r"""<style>
  #riposo .cr-box .scalda .cr-f .fuori{fill:#ff9d36;stroke:none} #riposo .cr-box .scalda .cr-f .dentro{fill:#ffd66b}
  #riposo .cr-box .cr-stato{display:flex;flex-direction:row;align-items:center;gap:.5em;font-size:min(4.6cqw,2.3cqh);font-weight:600;color:#8a96b3}
  #riposo .cr-box .scalda .cr-stato{color:#ffb566}
- #riposo .cr-box .cr-tasto{flex:none;width:auto;min-width:min(56cqw,34cqh);min-height:max(48px,6cqh);margin:.6cqh 0 0;padding:0 1.2em;border-radius:999px;border:2px solid #2f3b62;background:#121a30;color:#c9d2ea;font:inherit;font-size:max(15px,min(4.2cqw,2.1cqh));font-weight:700;box-shadow:none;font-variant-numeric:tabular-nums}
- #riposo .cr-box .cr-tasto.si{border-color:#e07a1c;background:#4a2a12;color:#ffe3c4}
+ #riposo .cr-box .cr-tasto{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6em;width:min(46cqw,23cqh);height:min(46cqw,23cqh);min-width:0;min-height:0;margin:1cqh 0 0;padding:.3em;border-radius:34px;border:3px solid #2f3b62;background:#121a30;color:#c9d2ea;font:inherit;font-size:max(14px,min(5cqw,2.5cqh));font-weight:700;line-height:1.15;box-shadow:none;text-align:center;font-variant-numeric:tabular-nums}
+ #riposo .cr-box .cr-tasto .ct-f{width:2.6em;height:3.2em} #riposo .cr-box .cr-tasto .fuori{fill:none;stroke:#7f8fc0;stroke-width:1.8} #riposo .cr-box .cr-tasto .dentro{fill:none}
+ #riposo .cr-box .cr-tasto b{font-size:1em;font-weight:700;color:inherit;white-space:pre-line;line-height:1.15}
+ #riposo .cr-box .cr-tasto small{font-size:.68em;font-weight:600;line-height:1.2;opacity:.85} #riposo .cr-box .cr-tasto small[hidden]{display:none}
+ #riposo .cr-box .cr-tasto.si{border-color:#ffb14d;background:linear-gradient(160deg,#ffa53d,#e56f12);color:#231204}
+ #riposo .cr-box .cr-tasto.si .fuori{fill:#fff4dc;stroke:none} #riposo .cr-box .cr-tasto.si .dentro{fill:#ff9d36}
  #riposo .cr-box .cr-tasto[hidden]{display:none}
+ html[data-app] #riposo .cr-box .cr-stato{display:none}
+ html[data-app] #riposo .cr-box:not(.sdraiato) .cr-tasto{width:min(46cqw,18.5cqh);height:min(46cqw,18.5cqh);flex-direction:column;gap:.6em;padding:.3em;border-radius:34px;font-size:max(13px,min(5cqw,2.1cqh))}
+ html[data-app] #riposo .cr-box:not(.sdraiato) .cr-tasto .ct-f{width:2.6em;height:3.2em}
+ html[data-app] #riposo .cr-box.s-casa:not(.sdraiato) .cr-temp{font-size:min(34cqw,14.5cqh)} html[data-app] #riposo .cr-box.s-casa:not(.sdraiato) .cr-casa{gap:.8cqh}
+ #riposo .cr-box.tante:not(.a-lato) .cr-tasto{width:min(40cqw,19cqh);height:min(40cqw,19cqh)} #riposo .cr-box.tante:not(.a-lato) .cr-tasto .ct-f{width:2em;height:2.5em}
+ /* sotto l'anello, o di traverso senza posto a lato: fiammella e scritta affiancate */
+ #riposo .cr-box.s-anello:not(.a-lato) .cr-tasto,#riposo .cr-box.sdraiato:not(.a-lato) .cr-tasto{flex-direction:row;gap:.8em;width:auto;height:auto;min-height:max(56px,9cqh);padding:.5em 1.4em;border-radius:24px;font-size:max(15px,min(4.6cqw,2.6cqh))}
+ #riposo .cr-box.s-anello:not(.a-lato) .cr-tasto .ct-f,#riposo .cr-box.sdraiato:not(.a-lato) .cr-tasto .ct-f{width:1.7em;height:2.1em}
+ html:not([data-app]) #riposo .cr-box.sdraiato:not(.a-lato) .cr-tasto{min-height:14cqh;padding:.6em 1.8em;border-radius:30px;font-size:min(3.6cqh,2.4cqw)}
+ html:not([data-app]) #riposo .cr-box.sdraiato:not(.a-lato) .cr-tasto .ct-f{width:2.1em;height:2.6em}
+ /* a destra della temperatura (touchscreen; nell'app solo di traverso) */
+ #riposo .cr-box.a-lato .cr-casa{display:grid;grid-template-columns:auto auto;justify-content:center;align-content:center;justify-items:center;align-items:center;column-gap:5cqw;row-gap:1cqh}
+ #riposo .cr-box.a-lato .cr-casa>*{grid-column:1}
+ #riposo .cr-box.a-lato .cr-casa>.cr-tasto{grid-column:2;grid-row:1/span 4;align-self:center;width:36cqw;height:36cqw;margin:0;font-size:4.2cqw}
+ #riposo .cr-box.a-lato .cr-casa.senza-tasto{column-gap:0}
+ #riposo .cr-box.a-lato:not(.sdraiato):not(.s-anello) .cr-temp{font-size:min(23cqw,14cqh)}
+ #riposo .cr-box.a-lato:not(.sdraiato) .cr-anello{width:min(52cqw,38cqh)}
+ #riposo .cr-box.a-lato.sdraiato .cr-casa{column-gap:7cqw}
+ #riposo .cr-box.a-lato.sdraiato .cr-casa>.cr-tasto{width:min(40cqh,28cqw);height:min(40cqh,28cqw);font-size:min(4.3cqh,3cqw)}
+ #riposo .cr-box.a-lato.sdraiato.tante .cr-casa>.cr-tasto{width:min(32cqh,26cqw);height:min(32cqh,26cqw);font-size:min(3.4cqh,2.8cqw)}
  #riposo .cr-box .cr-stanze{flex:none;display:grid;grid-template-columns:repeat(var(--in-piedi,2),minmax(0,1fr));gap:1.2cqh 3cqw}
  #riposo .cr-box .cr-st{min-width:0;display:flex;flex-direction:column;align-items:center;padding:1cqh .5cqw;border-top:3px solid #212b47;gap:.2cqh}
  #riposo .cr-box .cr-st.scalda{border-top-color:#e07a1c;background:linear-gradient(180deg,rgba(158,74,14,.55),rgba(100,42,6,.08))}
@@ -9392,7 +9436,6 @@ SCHERMO_EXTRA = r"""<style>
   #riposo .cr-box .cr-nome{font-size:4.2cqh} #riposo .cr-box .cr-temp{font-size:min(20cqw,31cqh)}
   #riposo .cr-box .cr-casa{gap:.6cqh}
   #riposo .cr-box .cr-sotto,#riposo .cr-box .cr-stato{font-size:3.2cqh}
-  #riposo .cr-box .cr-tasto{min-width:34cqh;min-height:max(44px,7.5cqh);font-size:max(15px,2.9cqh)}
   #riposo .cr-box .cr-stanze{grid-template-columns:repeat(var(--sdraiato,4),minmax(0,1fr));gap:1.5cqh 1.5cqw}
   #riposo .cr-box .cr-capo{font-size:min(2.1cqw,3.2cqh)} #riposo .cr-box .cr-t{font-size:min(4.6cqw,7.4cqh)} #riposo .cr-box .cr-u{font-size:min(1.8cqw,2.7cqh)}
   #riposo .cr-box.tante .cr-t{font-size:min(3.6cqw,5.4cqh)} #riposo .cr-box.tante .cr-temp{font-size:min(18cqw,26cqh)}
@@ -9493,11 +9536,17 @@ SCHERMO_EXTRA = r"""<style>
   const gradiCr = t => t===null||t===undefined ? "—" : t.toFixed(1).replace(".",",")+"°";
   const gocciaCr = '<svg class="cr-goccia" viewBox="0 0 16 22" aria-hidden="true"><path d="M8 1C11 7 15 10 15 14.5a7 6.5 0 0 1-14 0C1 10 5 7 8 1Z"/></svg>';
   const durata = s => (s>=3600 ? Math.floor(s/3600)+":"+due(Math.floor(s/60)%60) : Math.floor(s/60))+":"+due(s%60);
+  const orarioCr = q => new Date(q*1000+(scartoOra===null ? -new Date().getTimezoneOffset()*60000 : scartoOra)).toLocaleTimeString("it-IT",ore12({timeZone:"UTC", hour:"2-digit", minute:"2-digit"}));
   const testoTasto = x => {
-    if(x.azione==="scenario") return "Avvia lo scenario";
-    if(!(x.acceso || lampi[x.id]>Date.now())) return "Tocca per scaldare";
-    const s = x.fine ? Math.ceil((x.fine-Date.now())/1000) : 0;
-    return "Ferma"+(s>0 ? " · "+durata(s) : "");
+    if(x.azione==="scenario") return ["Avvia lo\nscenario", ""];
+    if(x.acceso || lampi[x.id]>Date.now()) return ["Tocca per\nspegnere", x.fino ? "fino alle "+orarioCr(x.fino) : ""];
+    return ["Tocca per\nscaldare", x.fermo ? "programma fermo" : ""];
+  };
+  const scriviTasto = (t,x) => {
+    const [grande,piccolo] = testoTasto(x), b = t.querySelector("b"), sm = t.querySelector("small");
+    if(b.textContent!==grande) b.textContent = grande;
+    if(sm.textContent!==piccolo) sm.textContent = piccolo;
+    sm.hidden = !piccolo;
   };
   const senzaCentrale = () => {riposo.classList.remove("cr"); if(cr){cr.remove(); cr = null; chiaveCr = ""}};
   const disegnaCentrale = () => {
@@ -9510,7 +9559,7 @@ SCHERMO_EXTRA = r"""<style>
       const ora = '<div class="cr-quando"><b class="cr-ora"></b><span class="cr-data"></span></div>';
       const sotto = '<div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span><i></i><span class="cr-imp"></span></div>';
       const stato = '<div class="cr-stato"><span class="cr-f">'+FIAMMELLA+'</span><span class="cr-detto"></span></div>';
-      const tasto = '<button type="button" class="cr-tasto"></button>';
+      const tasto = '<button type="button" class="cr-tasto">'+FIAMMELLA.replace("<svg ",'<svg class="ct-f" ')+'<b></b><small></small></button>';
       const casaGrande = '<div class="cr-casa"><span class="cr-nome">Casa</span><b class="cr-temp"></b>'+sotto+stato+tasto+'</div>';
       const anello = '<div class="cr-casa"><div class="cr-anello"><svg viewBox="0 0 300 270" aria-hidden="true"><path class="fondo" pathLength="100" d="M62 238A124.45 124.45 0 1 1 238 238"/><path class="pieno" pathLength="100" d="M62 238A124.45 124.45 0 1 1 238 238"/><circle class="punto" r="7"/></svg>'+
         '<div><span class="cr-nome">Casa</span><b class="cr-temp"></b><span class="cr-imp"></span><span class="cr-f">'+FIAMMELLA+'</span></div></div><div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span></div>'+tasto+'</div>';
@@ -9523,7 +9572,9 @@ SCHERMO_EXTRA = r"""<style>
       cr.querySelectorAll(".cr-st").forEach((s,k)=>{s.querySelector(".cr-n").textContent = altre[k].nome; s.classList.toggle("libera", altre[k].libera)});
       cr.querySelector(".cr-tasto").onclick = e => {e.stopPropagation(); tocca("casa")};
     }
-    cr.classList.toggle("sdraiato", innerWidth>innerHeight);
+    const sdraiato = innerWidth>innerHeight, nellaApp = document.documentElement.hasAttribute("data-app");
+    cr.classList.toggle("sdraiato", sdraiato);
+    cr.classList.toggle("a-lato", nellaApp ? sdraiato && stile==="casa" : stile==="casa" || !sdraiato);
     const q = sel => cr.querySelector(sel), scrivi = (e,t) => {if(e && e.textContent!==t) e.textContent = t};
     const um = a => a===null||a===undefined ? "--" : Math.round(a)+"%";
     scrivi(q(".cr-ora"), quando[0]); scrivi(q(".cr-data"), quando[1]);
@@ -9533,7 +9584,7 @@ SCHERMO_EXTRA = r"""<style>
     scrivi(q(".cr-detto"), x.fiamma ? "Riscaldamento acceso" : "Riscaldamento spento");
     const casa = q(".cr-casa"), tasto = q(".cr-tasto"), si = x.acceso || lampi[x.id]>Date.now();
     casa.classList.toggle("scalda", !!x.fiamma);
-    tasto.hidden = x.azione==="niente"; tasto.classList.toggle("si", !!si); tasto.setAttribute("aria-pressed", !!si); scrivi(tasto, testoTasto(x));
+    tasto.hidden = x.azione==="niente"; tasto.classList.toggle("si", !!si); tasto.setAttribute("aria-pressed", !!si); scriviTasto(tasto, x); casa.classList.toggle("senza-tasto", tasto.hidden);
     const pieno = q(".cr-anello .pieno");
     if(pieno){
       const quota = t => Math.max(0, Math.min(1, ((t===null||t===undefined ? 5 : t)-5)/25));
@@ -9556,21 +9607,21 @@ SCHERMO_EXTRA = r"""<style>
     if(x.acceso && x.fine){
       const s = Math.ceil((x.fine-Date.now())/1000);
       if(s>0) testo = (s>=3600 ? Math.floor(s/3600)+":"+due(Math.floor(s/60)%60) : Math.floor(s/60))+":"+due(s%60);
-      else{x.acceso = false; x.fine = null; b.classList.remove("si"); b.setAttribute("aria-pressed", false)}    // scaduto
+      else{x.acceso = false; x.fine = x.fino = null; b.classList.remove("si"); b.setAttribute("aria-pressed", false)}    // scaduto
     }
     if(b.children[3].textContent!==testo) b.children[3].textContent = testo;
   });
   setInterval(()=>{if(riposo.hidden) return;
     if(!carte.hidden) conta();
     else if(cr && stanze[0]){const x = stanze[0];
-      if(x.acceso && x.fine && x.fine<=Date.now()){x.acceso = false; x.fine = null; disegnaCentrale()}    // scaduto
-      else{const t = cr.querySelector(".cr-tasto"), v = testoTasto(x); if(t && t.textContent!==v) t.textContent = v}}
+      if(x.acceso && x.fine && x.fine<=Date.now()){x.acceso = false; x.fine = x.fino = null; disegnaCentrale()}    // scaduto
+      else{const t = cr.querySelector(".cr-tasto"); if(t) scriviTasto(t, x)}}
   },200);
   const tocca = async id => {
     const x = stanze.find(y=>y.id===id);
     if(!x || x.azione==="niente" || inCorso[id]) return;
     inCorso[id] = true; detto.hidden = true;
-    if(x.azione==="scenario"){lampi[id] = Date.now()+2500} else x.acceso = !x.acceso;      // subito: poi conferma la Raspberry
+    if(x.azione==="scenario"){lampi[id] = Date.now()+2500} else{x.acceso = !x.acceso; x.fine = x.fino = null; x.fermo = false}      // subito: poi conferma la Raspberry
     disegnaStanze();
     try{
       const r = await invia("/api/schermo/tocco",{id}), j = await r.json().catch(()=>({}));
@@ -9850,8 +9901,9 @@ SCHERMO_EXTRA = r"""<style>
   // nell'app il gesto che mostra i tasti di Android non deve chiudere lo screensaver: si tiene premuto
   const nellApp = document.documentElement.hasAttribute("data-app");
   let suggerisci = () => {};
-  riposo.onclick = () => nellApp ? suggerisci() : risveglia();
-  if(nellApp){
+  const siTiene = () => nellApp || !conf || conf.tenuto!==false;      // nell'app sempre; sul touchscreen si puo togliere
+  riposo.onclick = () => siTiene() ? suggerisci() : risveglia();
+  {
     const rilascio = navigator.userAgent.match(/RaptorApp\/([0-9.]+)/);
     if(rilascio) riposo.append(el("p","App Raptor Hub "+rilascio[1],"rilascio"));
     const come = el("p","Tieni premuto per entrare","come"), cerchio = el("div","","tenuto");
@@ -9862,7 +9914,7 @@ SCHERMO_EXTRA = r"""<style>
     suggerisci = () => {come.hidden = false; clearTimeout(viaCome); viaCome = setTimeout(()=>come.hidden = true, 3000)};
     riposo.addEventListener("pointerdown", e=>{
       molla();
-      if(!e.isPrimary || e.target.closest(".stanze button, .cr-tasto")) return;      // le stanze si accendono con un tocco
+      if(!e.isPrimary || !siTiene() || e.target.closest(".stanze button, .cr-tasto")) return;      // le stanze si accendono con un tocco
       da = [e.clientX, e.clientY];
       cerchio.style.left = e.clientX/scala+"px"; cerchio.style.top = e.clientY/scala+"px"; cerchio.hidden = false;
       attesa = setTimeout(()=>{
@@ -14482,7 +14534,7 @@ function tastiModo(id, z){
 function dalMonitor(z){
   const adesso = Date.now()/1000, alle = q => new Date(q*1000).toLocaleTimeString("it-IT",ore12({hour:"2-digit",minute:"2-digit"}));
   if(z.tocco && z.tocco.fino>adesso) return el("div","Accesa dal monitor a "+gradi(z.tocco.temp)+" fino alle "+alle(z.tocco.fino),"muto");
-  if(z.pausa>adesso) return el("div","Spenta dal monitor fino alle "+alle(z.pausa),"muto");
+  if(z.pausa>adesso) return el("div","Spenta dal monitor finché non la riaccendi","muto");
   return null;
 }
 function prossimoCambio(z){
@@ -15649,6 +15701,7 @@ async function caricaScreensaver(box){
   const spunta = (testo, segnata) => {const l = el("label","","scelta-d"), s = el("input"); s.type = "checkbox"; s.checked = segnata; l.append(s, el("span",testo)); return [l,s]};
   const [lOra, conOra] = spunta("Ora e giorno sopra le foto", c.foto_ora), [lGradi, conGradi] = spunta("Temperature sopra le foto", c.foto_temp);
   const [lNotte, notte] = spunta("Schermo nero di notte", c.notte);
+  const [lTenuto, tenuto] = spunta("Touchscreen: per uscire dallo screensaver tieni premuto", c.tenuto);
   const orario = valore => {const i = el("input"); i.type = "time"; i.value = valore; return i};
   const dalle = orario(c.dalle), alle = orario(c.alle);
   let saver = c.saver;
@@ -15732,7 +15785,7 @@ async function caricaScreensaver(box){
     const nomi = Object.fromEntries(sensori.filter(x=>x[3].value.trim()).map(x=>[x[0],x[3].value]));
     const risposta = await invia("/api/screensaver",{fermo:fermo.value, secondi:Number(secondi.value), saver:saver, sensori:scelti, nomi:nomi, foto_ogni:Number(ogni.value),
       foto_ora:conOra.checked, foto_temp:conGradi.checked, notte:notte.checked, dalle:dalle.value||"23:00", alle:alle.value||"07:00",
-      stanze: ordineToccato && !v.centralizzato ? stanzeInOrdine() : null, tocco: cambiate});
+      stanze: ordineToccato && !v.centralizzato ? stanzeInOrdine() : null, tocco: cambiate, tenuto: tenuto.checked});
     if(!risposta.ok){const j = await risposta.json().catch(()=>({})); esito.textContent = typeof j.detail==="string" ? j.detail : "Non salvato"; return}
     esito.textContent = "Salvato. Lo schermo si aggiorna in pochi secondi.";
   };
@@ -15789,6 +15842,7 @@ async function caricaScreensaver(box){
     leStanze.hidden = !sv || saver!=="termostati";
     for(const x of stanze){x[1].disabled = v.centralizzato; x[3].style.visibility = x[1].checked && !v.centralizzato ? "" : "hidden"}
     secondi.parentElement.hidden = fermo.value==="resta";
+    lTenuto.parentElement.hidden = !sv;
     cosa.hidden = !sv; cornice.hidden = !sv || saver!=="foto";
     quali.hidden = !sv || !(saver==="temperature" || saver==="foto" && conGradi.checked);
     notturno.hidden = !notte.checked;
@@ -15796,7 +15850,7 @@ async function caricaScreensaver(box){
     for(const [k,b] of Object.entries(bottoni)){b.classList.toggle("att",k===saver); b.setAttribute("aria-pressed",k===saver)}
   };
   r.onchange = e => {if(e.target===file) return; mostra(); salva()};
-  r.append(el("h3","Quando nessuno tocca lo schermo"), attesa, cosa, cornice, quali, leStanze, gruppo(lNotte), notturno, esito);
+  r.append(el("h3","Quando nessuno tocca lo schermo"), attesa, gruppo(lTenuto), cosa, cornice, quali, leStanze, gruppo(lNotte), notturno, esito);
   mostra(); disegnaFoto();
   box.replaceChildren(r);
   if(!v.installato) box.prepend(el("p","Vale per il monitor touch collegato alla Raspberry (Impostazioni, Uscita video).","muto"));
