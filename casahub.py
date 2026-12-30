@@ -1260,10 +1260,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.37"
+VERSIONE = "0.2.38"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.38", [
+        ("nuovo", "App, Luci e Prese: tasti molto più grandi, con tre grafiche da scegliere in Impostazioni, Aspetto: Piastrelle, Righe con interruttore e Tasti tondi. C'è anche «Come prima»."),
+        ("migliorato", "App: il cursore della luminosità è più grande, e ogni tasto di una multipresa dice se è acceso o spento."),
+    ]),
     ("0.2.37", [
         ("nuovo", "Touchscreen, allarme: otto stili grafici da scegliere in Aspetto (Iride, Sfera, Colonna, Cifra, Giornata, Righello, Quadrante, Minimal), oltre a quello attuale."),
         ("nuovo", "Lo stile «La giornata» mostra su una linea del tempo quando oggi l'allarme è stato inserito, tolto o è scattato."),
@@ -1457,6 +1461,8 @@ SCELTE_ASPETTO = {**{f"icona_{t}": ("1", "2", "3", "4") for t in (*TIPI_APERTURA
                   "colonne": ("4", "3"),   # stanze del termostato per riga su computer (sul telefono sempre una)
                   # disegno delle schede del termostato: app, telefono e computer (il monitor resta con quello di sempre)
                   "termo": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal"),
+                  # tasti di Luci e Prese: solo nell'app
+                  "stile_tasti": ("piastrelle", "righe", "tondi", "prima"),
                   # disegno dell'allarme: solo sul touchscreen della Raspberry
                   "stile_allarme": ("attuale", "iride", "sfera", "colonna", "cifra", "giornata", "righello", "quadrante", "minimal")}
 FILE_STORICO_TEMP = CARTELLA / "temperature.json"   # le temperature di oggi, un punto ogni dieci minuti
@@ -8352,7 +8358,7 @@ def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
         fase = leggi_allarme()["stato"]["fase"]
     saver = conf["saver"] if conf["fermo"] == "orologio" else ""
     return {"conf": conf, "versione": VERSIONE, "sistema": in_arresto, "notte": di_notte(conf, adesso), "urgente": fase in ("entrata", "allarme"),
-            "tema": tema_monitor(conf), "colonne": colonne_monitor(conf), "termo": aspetto()["termo"], "stile_allarme": aspetto()["stile_allarme"],
+            "tema": tema_monitor(conf), "colonne": colonne_monitor(conf), "termo": aspetto()["termo"], "stile_tasti": aspetto()["stile_tasti"], "stile_allarme": aspetto()["stile_allarme"],
             "foto": elenco_foto() if saver == "foto" else [],
             "temperature": temperature_scelte(conf) if saver == "temperature" or saver == "foto" and conf["foto_temp"] else [],
             "stanze": stanze_monitor(conf) if saver == "termostati" else []}
@@ -9454,7 +9460,7 @@ SCHERMO_EXTRA = r"""<style>
     if(parte && parte.asse==="p"){sfoglia.mossa = false; vaiStanze(sfoglia.ora)}
     parte = null; ferma();
   };
-  const pronta = () => !!vista.querySelector(pagina==="luci" || pagina==="prese" ? ".c, .riquadro" : "#zone .zona, #pinze > *, .al-tondo, .en-vuoto:not([hidden])") && !/Leggo/.test(vista.textContent);
+  const pronta = () => !!vista.querySelector(pagina==="luci" || pagina==="prese" ? ".c, .tk, .riquadro" : "#zone .zona, #pinze > *, .al-tondo, .en-vuoto:not([hidden])") && !/Leggo/.test(vista.textContent);
   const arrivata = (g, passa) => {
     inVolo = 0; ferma();
     g.strato.remove();                  // le pagine cercano i pezzi per nome: la copia non deve farsi trovare
@@ -9664,6 +9670,7 @@ SCHERMO_EXTRA = r"""<style>
       disegnaBarra();
       document.documentElement.dataset.tema = j.tema;
       if(nellaApp && j.termo) document.documentElement.dataset.termo = j.termo;
+      if(nellaApp && j.stile_tasti) document.documentElement.dataset.stile_tasti = j.stile_tasti;
       if(!nellaApp && j.stile_allarme) document.documentElement.dataset.stile_allarme = j.stile_allarme;
       if(j.colonne && document.documentElement.dataset.colonne!==j.colonne){document.documentElement.dataset.colonne = j.colonne; impagina()}
       if(j.urgente && !urgente){ripasso = 0; lascia(); scopriPagina(); chiudiFinestre(); buio.hidden = true; riposo.hidden = true}
@@ -11534,6 +11541,49 @@ html[data-colonne="3"] #zone{grid-template-columns:repeat(auto-fit,minmax(max(mi
 .valv-tasti{display:flex;flex-wrap:wrap;gap:8px} .valv-tasti .btn{flex:1 1 96px;min-width:0;white-space:nowrap;padding-left:4px!important;padding-right:4px!important}
 .vc-piede{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:18px;border-top:1px solid var(--linea);padding-top:8px;font-size:calc(12px + var(--piu,0px));color:var(--muto)} .vc-piede .rosso-t{color:var(--rosso);font-weight:700}
  .c.grande{grid-column:1/-1} @media (min-width:640px){.c.grande{grid-column:span 2}}
+ .tasti-app{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:16px;align-items:start;margin-bottom:18px}
+ .tasti-app .tk{background:var(--card);border:1px solid var(--linea);border-radius:24px;padding:14px;min-width:0}
+ .tasti-app .tk h3{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 4px 12px;font-size:17px;font-weight:800;letter-spacing:0;text-transform:none;color:var(--testo)}
+ .tasti-app .tk h3 span{min-width:0;overflow-wrap:anywhere} .tasti-app .tk h3 small{flex:none;font-size:13px;font-weight:700;color:var(--muto2)}
+ .tasti-app button{font-family:inherit;cursor:pointer;touch-action:manipulation;margin:0;--spento:color-mix(in srgb,var(--testo) 10%,var(--card))}
+ .tasti-app button:disabled{opacity:.45;cursor:default}
+ .tasti-app .ta-piastrelle{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+ .tasti-app .ta-piastrelle>:last-child:nth-child(odd){grid-column:1/-1}
+ .tasti-app button.ta-pia{display:flex;flex-direction:column;justify-content:space-between;gap:12px;min-width:0;min-height:108px;padding:14px;border-radius:20px;border:1px solid var(--linea);background:var(--spento);color:var(--testo);text-align:left}
+ .tasti-app .ta-pia .su{display:flex;justify-content:space-between;align-items:center;gap:6px} .tasti-app .ta-pia .disegno{display:flex;flex:none}
+ .tasti-app .ta-pia em{font-style:normal;font-size:12px;font-weight:800;text-transform:uppercase;opacity:.75;text-align:right;line-height:1.2}
+ .tasti-app .ta-pia b{font-size:18px;font-weight:800;line-height:1.15;overflow-wrap:anywhere}
+ .tasti-app button.ta-pia.on,.tasti-app button.ta-cerchio.on{background:linear-gradient(180deg,#ffd97a,#f6b93a);border-color:#ffd97a;color:#1c1503}
+ .tasti-app .ta-riga{display:flex;align-items:center;gap:14px;min-height:76px;padding:8px 14px 8px 18px;border-radius:18px;background:color-mix(in srgb,var(--testo) 10%,var(--card));margin-top:12px}
+ .tasti-app .ta-riga:first-child,.tasti-app h3+.ta-riga{margin-top:0}
+ .tasti-app .ta-riga>div{flex:1;min-width:0} .tasti-app .ta-riga b{display:block;font-size:19px;font-weight:800;color:var(--testo);overflow-wrap:anywhere} .tasti-app .ta-riga small{font-size:13px;font-weight:700;color:var(--muto2)}
+ .tasti-app .ta-riga.acc{box-shadow:inset 5px 0 0 #f6b93a;background:color-mix(in srgb,var(--testo) 17%,var(--card))} .tasti-app .ta-riga.acc small{color:var(--accento)}
+ .tasti-app button.ta-leva{flex:none;position:relative;width:92px;height:50px;min-width:92px;min-height:50px;padding:0;border:0;border-radius:30px;background:color-mix(in srgb,var(--testo) 28%,var(--card))}
+ .tasti-app .ta-leva i{position:absolute;top:4px;left:4px;width:42px;height:42px;border-radius:50%;background:#fff;box-shadow:0 2px 6px #0007;transition:left .18s}
+ .tasti-app button.ta-leva.on{background:#f6b93a} .tasti-app .ta-leva.on i{left:46px}
+ .tasti-app .ta-tondi{display:grid;grid-template-columns:1fr 1fr;gap:22px 12px;padding:6px 0 4px}
+ .tasti-app .ta-tondi>:last-child:nth-child(odd){grid-column:1/-1}
+ .tasti-app .ta-tondo{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;text-align:center}
+ .tasti-app button.ta-cerchio{display:flex;align-items:center;justify-content:center;width:104px;height:104px;min-width:104px;min-height:104px;padding:0;border-radius:50%;border:2px solid var(--linea);background:var(--spento);color:var(--muto2)}
+ .tasti-app button.ta-cerchio.on{box-shadow:0 0 34px -4px rgba(255,200,87,.7)}
+ .tasti-app .ta-tondo b{font-size:17px;font-weight:800;color:var(--testo);overflow-wrap:anywhere;max-width:100%} .tasti-app .ta-tondo small{font-size:12px;font-weight:700;color:var(--muto2);margin-top:-6px}
+ .tasti-app button.di-caldaia:not(.on){outline:2px dashed #808894;outline-offset:2px}
+ .tasti-app button.di-allarme{filter:grayscale(1);opacity:.45;outline:2px dashed #808894;outline-offset:2px;cursor:help}
+ .tasti-app .luci-scheda{padding:14px 4px 2px;gap:14px} .tasti-app .luci-scheda label{font-size:14px;color:var(--muto2);gap:8px}
+ .tasti-app .luci-scheda input.cursore,.tasti-app .luci-scheda input.arcobaleno{height:44px;margin:0}
+ .tasti-app .luci-scheda input.cursore{-webkit-appearance:none;appearance:none;background:transparent}
+ .tasti-app .luci-scheda input.cursore::-webkit-slider-runnable-track{height:16px;border-radius:10px;background:color-mix(in srgb,var(--testo) 22%,var(--card))}
+ .tasti-app .luci-scheda input.cursore::-webkit-slider-thumb{-webkit-appearance:none;width:38px;height:38px;margin-top:-11px;border-radius:50%;background:#fff;border:3px solid #f6b93a;box-shadow:0 3px 10px #0008}
+ .tasti-app .luci-scheda input.arcobaleno{border-radius:22px} .tasti-app .luci-scheda input.arcobaleno::-webkit-slider-thumb{width:40px;height:40px}
+ .tasti-app .luci-scheda .btn{min-height:56px}
+ .tasti-app .misurini{margin-top:12px} .tasti-app .piede{margin-top:12px}
+ .anteprima-tasti{display:grid;gap:7px;width:100%;height:96px;padding:10px;border-radius:12px;background:#0f1628;align-content:center}
+ .anteprima-tasti i{display:block;background:#2b3858;border-radius:9px} .anteprima-tasti i.si{background:linear-gradient(180deg,#ffd97a,#f6b93a)}
+ .anteprima-tasti.p-piastrelle{grid-template-columns:1fr 1fr} .anteprima-tasti.p-piastrelle i{height:34px}
+ .anteprima-tasti.p-righe i{height:20px;position:relative} .anteprima-tasti.p-righe i::after{content:"";position:absolute;right:5px;top:4px;width:26px;height:12px;border-radius:8px;background:#667195}
+ .anteprima-tasti.p-righe i.si{background:#2b3858} .anteprima-tasti.p-righe i.si::after{background:#f6b93a}
+ .anteprima-tasti.p-tondi{grid-template-columns:auto auto;justify-content:center;column-gap:22px} .anteprima-tasti.p-tondi i{width:34px;height:34px;border-radius:50%}
+ .anteprima-tasti.p-prima{grid-template-columns:1fr} .anteprima-tasti.p-prima i{height:15px;border-radius:5px}
  .luci-scheda{display:grid;gap:12px;padding:10px 14px;flex-basis:100%;order:4} .luci-scheda label{display:grid;gap:4px;font-weight:700;text-transform:none}
  input.arcobaleno{-webkit-appearance:none;appearance:none;height:30px;border-radius:15px;background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
  input.arcobaleno::-webkit-slider-thumb{-webkit-appearance:none;width:30px;height:30px;border-radius:50%;background:#fff;border:3px solid #222;cursor:pointer}
@@ -12770,9 +12820,57 @@ function scheda(d, gruppo){
   return c;
 }
 
+// ------- Luci e Prese nell'app: tasti grandi, con la grafica scelta in Aspetto
+const STILI_TASTI = [["piastrelle","Piastrelle"],["righe","Righe con interruttore"],["tondi","Tasti tondi"],["prima","Come prima"]];
+const stileTasti = () => {const s = document.documentElement.dataset.stile_tasti; return STILI_TASTI.some(x=>x[0]===s) ? s : "piastrelle"};
+const tastiNellApp = () => document.documentElement.hasAttribute("data-app") && (pagina==="luci" || pagina==="prese") && stileTasti()!=="prima";
+function schedaTasti(d, stile){
+  const c = el("div","","tk"+(d.ok?"":" ko")), tanti = d.interruttori.length>1;
+  const solaUsb = d.interruttori.filter(x=>x.nome.startsWith("switch_usb")).length===1;
+  const nomeTasto = i => !tanti ? d.nome : i.etichetta || (solaUsb && i.nome.startsWith("switch_usb") ? "USB" : nomePresa(i));
+  const detto = i => !d.ok ? "Non raggiungibile" : (i.acceso ? "Accesa" : "Spenta")+(i.caldaia ? " · caldaia" : i.sirena ? " · sirena" : "");
+  const disegno = (i, lato) => {const g = d.genere || "presa"; return disegnoDispositivo(g, d.genere ? numeroDisegno(d,g) : d.icona || 1, i.acceso, lato)};
+  if(tanti || !d.interruttori.length){
+    const testa = el("h3"), accesi = d.interruttori.filter(i=>i.acceso).length;
+    testa.append(el("span",d.nome));
+    if(tanti) testa.append(el("small", d.ok ? accesi+" di "+d.interruttori.length+" accese" : "Non raggiungibile"));
+    c.append(testa);
+  }
+  if(stile==="righe"){
+    for(const i of d.interruttori){
+      const r = el("div","","ta-riga"+(i.acceso?" acc":"")), x = el("div"), s = tasto(d,i,"ta-leva","");
+      x.append(el("b",nomeTasto(i)), el("small",detto(i))); s.append(el("i")); r.append(x, s); c.append(r);
+    }
+  }else if(d.interruttori.length){
+    const g = el("div","","ta-"+stile);
+    for(const i of d.interruttori){
+      if(stile==="piastrelle"){
+        const b = tasto(d,i,"ta-pia",""), su = el("span","","su"), icona = el("span","","disegno");
+        icona.innerHTML = disegno(i,34); su.append(icona, el("em",detto(i))); b.append(su, el("b",nomeTasto(i))); g.append(b);
+      }else{
+        const x = el("div","","ta-tondo"), b = tasto(d,i,"ta-cerchio","");
+        b.innerHTML = disegno(i,46); x.append(b, el("b",nomeTasto(i)), el("small",detto(i))); g.append(x);
+      }
+    }
+    c.append(g);
+  }
+  if((d.luce||[]).length) c.append(pannelloLuce(d));
+  if(d.misure.length) c.append(misurini(d));
+  const piede = el("div","","piede"), n = nota(d);
+  if(d.senza_nome) piede.append(el("small",d.indirizzo,"indirizzo"));
+  if(n) piede.append(n);
+  if(d.eta!==null) piede.append(rigaEta(d));
+  if(piede.childElementCount) c.append(piede);
+  return c;
+}
+
 function sezione(prima, gialla, elenco){
   if(!elenco.length) return;
   const h = el("h2",prima+" "); h.append(el("span",gialla,"giallo"));
+  if(tastiNellApp()){
+    const t = el("div","","tasti-app"); t.append(...elenco.map(d=>schedaTasti(d, stileTasti())));
+    $("#vista").append(h,t); return;
+  }
   const g = el("div","","griglia g-"+stileScheda()); const gruppo = elenco.map(d=>d.id);
   if(pagina==="valvole" && elenco.every(d=>d.situazione)) g.className = "griglia g-valvole";
   g.append(...elenco.map(d=> pagina==="valvole" && d.situazione ? schedaValvola(d,gruppo) : scheda(d,gruppo)));
@@ -15427,7 +15525,18 @@ function paginaAspetto(){
     b.onclick = () => {dati_.stile_allarme = chiave; salvaAspetto("stile_allarme",chiave); $("#vista").replaceChildren(); disegna()};
     ga.append(b);
   }
-  $("#vista").append(hs, riquadroScreensaver(), h,g,ht,spiega,gt,ha,spiegaA,ga,hm,gm,riga,h2,forme);
+  const hk = el("h2","Tasti "); hk.append(el("span","luci e prese","giallo"));
+  const spiegaK = el("div","La grafica dei tasti di Luci e Prese nell'app del telefono e del tablet. Monitor, telefono senza app e computer restano come sono.","muto"); spiegaK.style.marginBottom = "12px";
+  const gk = el("div","","temi stili-termo stili-tasti"), tastiInUso = stileTasti();
+  for(const [chiave,nome] of STILI_TASTI){
+    const b = el("button","","tema stile-tasti"+(tastiInUso===chiave?" att":"")); b.type = "button"; b.dataset.stile = chiave; b.setAttribute("aria-pressed", tastiInUso===chiave);
+    const a = el("div","","anteprima-tasti p-"+chiave); a.setAttribute("aria-hidden","true");
+    for(let n=0;n<(chiave==="prima"?4:chiave==="righe"?3:4);n++) a.append(el("i","",n===0||n===2?"si":""));
+    b.append(a, el("span",nome+(tastiInUso===chiave?" · in uso":"")));
+    b.onclick = () => {dati_.stile_tasti = chiave; salvaAspetto("stile_tasti",chiave); $("#vista").replaceChildren(); disegna()};
+    gk.append(b);
+  }
+  $("#vista").append(hs, riquadroScreensaver(), h,g,hk,spiegaK,gk,ht,spiega,gt,ha,spiegaA,ga,hm,gm,riga,h2,forme);
   for(const [chiave,a] of anteprime) disegnoStatoAllarme(chiave, finta, a);
   paginaIcone();
   $("#vista").append(riquadroVociMenu());
