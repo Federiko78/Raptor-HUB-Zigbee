@@ -1334,10 +1334,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.44"
+VERSIONE = "0.2.45"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.45", [
+        ("nuovo", "Energia: cinque nuove grafiche (Flusso vivo, Serbatoi, Contatore, Colonne di luce, Porcellana) per pannello web, app e touchscreen."),
+        ("nuovo", "Impostazioni, Pannello web, App e Touchscreen: la grafica dell'energia si sceglie con l'anteprima. «Attuale» resta quella di prima."),
+    ]),
     ("0.2.44", [
         ("nuovo", "Termostato: cinque grafiche chiare (Porcellana, Grande arco, Ghiera a tacche, Sole, Termometri) per pannello web, app e touchscreen. Sul touchscreen e nell'app diventa chiara tutta la pagina del termostato."),
         ("nuovo", "Touchscreen: la grafica del termostato si sceglie anche qui, fra tutte quelle del pannello web e dell'app (Impostazioni, Touchscreen)."),
@@ -1579,6 +1583,9 @@ EREDITATE = {"app_tema": "tema", "app_colonne": "colonne", "app_grafico": "grafi
              "app_stile_tasti": "stile_tasti", "app_stile_centrale": "stile_centrale", "monitor_schede": "schede"}
 SCELTE_ASPETTO.update({nuova: SCELTE_ASPETTO[da] for nuova, da in EREDITATE.items()})
 SCELTE_ASPETTO["monitor_termo"] = SCELTE_ASPETTO["termo"]      # il touchscreen parte da "attuale" e ha la sua scelta
+# la grafica della pagina Energia: pannello web, app e touchscreen hanno ognuno la sua, e partono da "attuale"
+for _chi in ("energia", "app_energia", "monitor_energia"):
+    SCELTE_ASPETTO[_chi] = ("attuale", "flusso", "serbatoi", "contatore", "led", "porcellana")
 # dello screensaver l'app ha la sua copia di queste
 PROPRIE_APP = ("saver", "sensori", "nomi", "foto_ogni", "foto_ora", "foto_temp", "notte", "dalle", "alle", "stanze", "tocco")
 FILE_STORICO_TEMP = CARTELLA / "temperature.json"   # le temperature di oggi, un punto ogni dieci minuti
@@ -8199,7 +8206,8 @@ def con_valori(testo, valori):
 
 def con_tema_monitor(testo):
     """Sulle pagine mostrate dal monitor valgono le scelte del touchscreen."""
-    valori = {"tema": tema_monitor(), "colonne": colonne_monitor(), "schede": aspetto()["monitor_schede"], "termo": aspetto()["monitor_termo"]}
+    valori = {"tema": tema_monitor(), "colonne": colonne_monitor(), "schede": aspetto()["monitor_schede"], "termo": aspetto()["monitor_termo"],
+              "energia": aspetto()["monitor_energia"]}
     grafico = conf_schermo()["grafico"]        # lo stile del grafico scelto toccando il monitor
     if grafico in SCELTE_ASPETTO["grafico"]:
         valori["grafico"] = grafico
@@ -8209,7 +8217,7 @@ def con_tema_monitor(testo):
 def con_scelte_app(testo):
     """Le pagine mostrate dall'app Android."""
     a = aspetto()
-    valori = {voce: a["app_" + voce] for voce in ("tema", "colonne", "schede", "termo", "stile_tasti", "stile_centrale", "grafico")}
+    valori = {voce: a["app_" + voce] for voce in ("tema", "colonne", "schede", "termo", "stile_tasti", "stile_centrale", "grafico", "energia")}
     return con_valori(testo, valori).replace('<html lang="it" ', '<html lang="it" data-chi="app" ', 1)
 
 
@@ -8578,7 +8586,8 @@ def api_schermo(richiesta: Request, l: int = 0, a: int = 0, t: int = 0):
     del_suo = lambda voce: a_[("app_" if app_ else "") + voce]
     return {"conf": conf, "versione": VERSIONE, "sistema": in_arresto, "notte": di_notte(conf, adesso), "urgente": fase in ("entrata", "allarme"),
             "tema": a_["app_tema"] if app_ else tema_monitor(conf), "colonne": a_["app_colonne"] if app_ else colonne_monitor(conf),
-            "termo": a_["app_termo" if app_ else "monitor_termo"], "stile_tasti": del_suo("stile_tasti"), "stile_allarme": a_["stile_allarme"],
+            "termo": a_["app_termo" if app_ else "monitor_termo"],
+            "energia": a_["app_energia" if app_ else "monitor_energia"], "stile_tasti": del_suo("stile_tasti"), "stile_allarme": a_["stile_allarme"],
             "stile_centrale": del_suo("stile_centrale"), "riposo": a_["riposo_app" if app_ else "riposo_monitor"],
             "centrale": riposo_centrale() if saver == "termostati" else None,
             "foto": elenco_foto() if saver == "foto" else [],
@@ -9877,7 +9886,7 @@ SCHERMO_EXTRA = r"""<style>
     if(parte && parte.asse==="p"){sfoglia.mossa = false; vaiStanze(sfoglia.ora)}
     parte = null; ferma();
   };
-  const pronta = () => !!vista.querySelector(pagina==="luci" || pagina==="prese" ? ".c, .tk, .riquadro" : "#zone .zona, #pinze > *, .al-tondo, .en-vuoto:not([hidden])") && !/Leggo/.test(vista.textContent);
+  const pronta = () => !!vista.querySelector(pagina==="luci" || pagina==="prese" ? ".c, .tk, .riquadro" : "#zone .zona, #pinze > *, #en-scena .sc, .al-tondo, .en-vuoto:not([hidden])") && !/Leggo/.test(vista.textContent);
   const arrivata = (g, passa) => {
     inVolo = 0; ferma();
     g.strato.remove();                  // le pagine cercano i pezzi per nome: la copia non deve farsi trovare
@@ -10106,6 +10115,7 @@ SCHERMO_EXTRA = r"""<style>
       disegnaBarra();
       document.documentElement.dataset.tema = j.tema;
       if(j.termo) document.documentElement.dataset.termo = j.termo;
+      if(j.energia) document.documentElement.dataset.energia = j.energia;
       if(j.stile_tasti) document.documentElement.dataset.stile_tasti = j.stile_tasti;
       if(j.stile_centrale) document.documentElement.dataset.stile_centrale = j.stile_centrale;
       centrale = j.centrale||null; stileRiposo = j.riposo||"prima";
@@ -11863,6 +11873,335 @@ PAGINA = """<!doctype html>
  .en-pinza.cons{border-left:6px solid var(--rosso)} .en-pinza.fv{border-left:6px solid var(--verde)}
  .en-pinza.cons .en-watt,.en-pinza.cons .en-tipo{color:var(--rosso)} .en-pinza.fv .en-watt,.en-pinza.fv .en-tipo{color:var(--verde)}
 .en-dettaglio{min-height:22px;margin:8px 0;font-weight:700}
+/* le grafiche della pagina Energia */
+#energia{min-width:0}
+#en-scena{position:relative;overflow:hidden;margin:0 auto;border-radius:24px;font-variant-numeric:tabular-nums}
+#en-scena[hidden],#en-nomi[hidden]{display:none}
+#en-scena .sc{transform-origin:0 0}
+.sc{text-transform:none;letter-spacing:0;box-sizing:border-box;padding:12px;font-family:inherit;line-height:1.25;text-align:left}
+.sc *{box-sizing:border-box}
+.sc small{display:block;font-size:15px;font-weight:800}
+.sc strong{font-weight:300}
+.sc .sc-periodi{display:flex;gap:6px}
+.sc .sc-b{flex:1;display:flex;align-items:center;justify-content:center;min-height:48px;min-width:0;margin:0;padding:0 4px;border:0;border-radius:13px;font-family:inherit;font-weight:800;font-size:16px;line-height:1;text-transform:none;letter-spacing:0;cursor:pointer;box-shadow:none}
+.sc .sc-giro{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:center}
+.sc .sc-giro b{flex:1;font-size:15px}
+.sc .sc-freccia{display:flex;align-items:center;justify-content:center;width:56px;height:40px;min-height:40px;min-width:56px;flex:none;margin:0;padding:0;border:0;border-radius:12px;font-size:14px;cursor:pointer;box-shadow:none}
+.sc .sc-freccia:disabled{opacity:.3}
+.sc .sc-grafico svg{display:block;width:100%;height:auto}
+.sc .sc-zona{cursor:pointer}
+.sc .sc-asse{font-size:14px;fill:currentColor;opacity:.75}
+.sc .sc-base{stroke:currentColor;stroke-opacity:.25;stroke-width:2}
+.sc .sc-dettaglio{font-size:14px;font-weight:700;min-height:36px;text-align:center}
+.sc .sc-tratto{fill:none}
+.sc .sc-alone{fill:none;stroke-opacity:.16}
+@keyframes sc-pulsa{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* 1. flusso vivo */
+.en-s-flusso,.sc-flusso{background:radial-gradient(130% 95% at 50% -15%,#26396a 0%,#152039 42%,#0b111f 100%);color:#eef3fd}
+.sc-flusso.largo{display:flex;gap:16px;width:1224px;height:610px}
+.sc-flusso.stretto{display:flex;flex-direction:column;gap:12px}
+.sc-flusso .fl-quadro{display:flex;flex-direction:column;justify-content:center;gap:8px;border-radius:24px;background:linear-gradient(180deg,#1d2946,#131b30);border:1px solid rgba(150,175,235,.14);min-width:0}
+.sc-flusso.largo .fl-quadro{width:836px;flex:none;padding:8px 8px 14px}
+.sc-flusso.stretto .fl-quadro{padding:4px 4px 12px}
+.sc-flusso .fl-quadro{overflow:hidden}
+.sc-flusso .fl-quadro svg{display:block;height:auto;overflow:visible}
+.sc-flusso .fl-frase{align-self:center;margin:0 10px;padding:10px 22px;border-radius:99px;background:rgba(69,217,149,.14);color:#8ef3c6;font-size:19px;font-weight:800;text-align:center}
+.sc-flusso.stretto .fl-frase{font-size:15px;border-radius:14px}
+.sc-flusso .fl-tubo{fill:none;stroke:#3a4668;stroke-width:12;stroke-linecap:round}
+.sc-flusso .fl-punti{fill:none;stroke:#ffc857;stroke-width:12;stroke-linecap:round;stroke-dasharray:2 30;animation:sc-corri 1.6s steps(32) infinite}
+.sc-flusso .rete .fl-punti{stroke:#45d995}
+.sc-flusso .presa .fl-punti{stroke:#ff7184}
+.sc-flusso .fl-filo.fermo .fl-punti{display:none}
+@keyframes sc-corri{from{stroke-dashoffset:64}to{stroke-dashoffset:0}}
+.sc-flusso .fl-cerchio{fill:#171f36;stroke:#ffc857;stroke-width:6}
+.sc-flusso .casa .fl-cerchio{stroke:#ff7184}
+.sc-flusso .rete .fl-cerchio{stroke:#45d995}
+.sc-flusso .rete.preleva .fl-cerchio{stroke:#ff7184}
+.sc-flusso .fl-icona{fill:none;stroke:#ffc857;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+.sc-flusso .casa .fl-icona{stroke:#ff7184}
+.sc-flusso .rete .fl-icona{stroke:#45d995}
+.sc-flusso .rete.preleva .fl-icona{stroke:#ff7184}
+.sc-flusso .fl-valore{font-size:52px;font-weight:300;fill:#eef3fd}
+.sc-flusso .fl-nome{font-size:21px;font-weight:800;fill:#ffc857}
+.sc-flusso .casa .fl-nome{fill:#ff8c9c}
+.sc-flusso .rete .fl-nome{fill:#45d995}
+.sc-flusso .rete.preleva .fl-nome{fill:#ff8c9c}
+.sc-flusso .fl-lato{display:flex;flex-direction:column;gap:8px;min-width:0}
+.sc-flusso.largo .fl-lato{flex:1}
+.sc-flusso .sc-periodi{background:#101829;border-radius:18px;padding:5px}
+.sc-flusso .sc-b{background:transparent;color:#cdd6ea}
+.sc-flusso .sc-b.att{background:linear-gradient(180deg,#ffd784,#f6b53d);color:#231903}
+.sc-flusso .sc-freccia{background:#25314f;color:#eef3fd}
+.sc-flusso .fl-carta{border-radius:18px;padding:7px 18px;background:#182238}
+.sc-flusso .fl-carta div{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.sc-flusso .fl-carta strong{font-size:32px;white-space:nowrap}
+.sc-flusso .fl-carta span{font-size:17px;font-weight:800;white-space:nowrap}
+.sc-flusso .fl-carta.prod{background:linear-gradient(90deg,rgba(69,217,149,.22),rgba(69,217,149,.05))}
+.sc-flusso .fl-carta.prod small{color:#7ff0bd}
+.sc-flusso .fl-carta.cons{background:linear-gradient(90deg,rgba(255,113,132,.24),rgba(255,113,132,.05))}
+.sc-flusso .fl-carta.cons small{color:#ffa3b0}
+.sc-flusso .fl-carta.diff small{color:#a8b5d2}
+.sc-flusso .fl-carta.diff strong{font-weight:800;color:#45d995}
+.sc-flusso .fl-carta.diff.meno strong{color:#ff7184}
+.sc-flusso .fl-mini{border-radius:18px;background:#182238;padding:6px 14px;display:flex;flex-direction:column;justify-content:space-between;color:#cdd6ea;min-height:0}
+.sc-flusso.largo .fl-mini{flex:1;overflow:hidden}
+.sc-flusso.largo .fl-mini svg{max-height:112px}
+.sc-flusso .fl-mini .sc-dettaglio{font-size:12px;min-height:30px}
+.sc-flusso .sc-tratto.prod{stroke:#45d995}
+.sc-flusso .sc-tratto.cons{stroke:#ff7184}
+
+/* 2. serbatoi */
+.en-s-serbatoi,.sc-serbatoi{background:#f3f5f8;color:#14213d}
+.sc-serbatoi.largo{width:1224px;height:610px;display:flex;flex-direction:column;gap:12px}
+.sc-serbatoi.stretto{display:flex;flex-direction:column;gap:12px}
+.sc-serbatoi .sb-testa{display:flex;gap:10px 24px;align-items:center}
+.sc-serbatoi.stretto .sb-testa{flex-direction:column;align-items:stretch}
+.sc-serbatoi .sc-periodi{background:#fff;border-radius:18px;padding:5px}
+.sc-serbatoi.largo .sc-periodi{width:560px}
+.sc-serbatoi.largo .sc-giro{flex:1}
+.sc-serbatoi .sc-b{background:transparent;color:#14213d}
+.sc-serbatoi .sc-b.att{background:#14213d;color:#fff}
+.sc-serbatoi .sc-freccia{background:#fff;color:#14213d}
+.sc-serbatoi .sc-giro b{font-size:18px}
+.sc-serbatoi .sb-corpo{display:flex;gap:18px;min-width:0}
+.sc-serbatoi.largo .sb-corpo{flex:1;min-height:0}
+.sc-serbatoi.stretto .sb-corpo{flex-wrap:wrap;gap:10px;justify-content:center}
+.sc-serbatoi .sb-tank{position:relative;overflow:hidden;border-radius:34px;background:#fff;box-shadow:0 14px 26px -18px rgba(20,33,61,.45)}
+.sc-serbatoi.largo .sb-tank{width:420px;flex:none}
+.sc-serbatoi.stretto .sb-tank{flex:1 1 0;height:330px;order:1;border-radius:24px}
+.sc-serbatoi .sb-cima{position:absolute;left:0;right:0;top:18px;text-align:center;z-index:2}
+.sc-serbatoi .sb-cima b{display:block;font-size:22px;color:#047857}
+.sc-serbatoi .cons .sb-cima b{color:#b91c5c}
+.sc-serbatoi .sb-cima span{font-size:17px;color:#4a5266}
+.sc-serbatoi .sb-num{position:absolute;left:0;right:0;bottom:30px;text-align:center;color:#047857;z-index:2;transition:bottom 1.2s ease,color .6s}
+.sc-serbatoi .sb-num strong{display:block;font-size:104px;line-height:1}
+.sc-serbatoi .sb-num span{font-size:23px;font-weight:800}
+.sc-serbatoi.stretto .sb-num strong{font-size:54px}
+.sc-serbatoi.stretto .sb-num span{font-size:15px}
+.sc-serbatoi .cons .sb-num{color:#b91c5c}
+.sc-serbatoi .sb-tank .sb-num.dentro{color:#fff}
+.sc-serbatoi .sb-liquido{position:absolute;left:0;right:0;bottom:0;height:0;background:#047857;transition:height 1.2s ease}
+.sc-serbatoi .cons .sb-liquido{background:#b91c5c}
+.sc-serbatoi .sb-onda{position:absolute;left:0;width:200%;height:30px;bottom:100%;margin-bottom:-1px;animation:sc-onda 7s linear infinite}
+.sc-serbatoi .sb-onda svg{display:block;width:100%;height:100%;fill:#047857}
+.sc-serbatoi .sb-onda.dietro{margin-bottom:9px;animation-duration:11s}
+.sc-serbatoi .sb-onda.dietro::after{content:"";position:absolute;left:0;right:0;top:calc(100% - 1px);height:11px;background:#6ee7b7}
+.sc-serbatoi .cons .sb-onda.dietro::after{background:#fda4c0}
+.sc-serbatoi .sb-onda.dietro svg{fill:#6ee7b7}
+.sc-serbatoi .cons .sb-onda svg{fill:#b91c5c}
+.sc-serbatoi .cons .sb-onda.dietro svg{fill:#fda4c0}
+@keyframes sc-onda{to{transform:translateX(-50%)}}
+.sc-serbatoi .sb-bolle{position:absolute;bottom:4px;width:14px;height:14px;border-radius:50%;background:rgba(255,255,255,.45);animation:sc-bolla 4.5s ease-in infinite;opacity:0}
+.sc-serbatoi .sb-bolle.b0{left:18%}
+.sc-serbatoi .sb-bolle.b1{left:52%;width:9px;height:9px;animation-duration:6s;animation-delay:1.6s}
+.sc-serbatoi .sb-bolle.b2{left:81%;width:18px;height:18px;animation-duration:5.2s;animation-delay:2.7s}
+@keyframes sc-bolla{0%{transform:translateY(0);opacity:0}20%{opacity:1}100%{transform:translateY(calc(var(--sale, 100px) * -.85));opacity:0}}
+.sc-serbatoi .sb-mezzo{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;min-width:0}
+.sc-serbatoi.largo .sb-mezzo{flex:1}
+.sc-serbatoi.stretto .sb-mezzo{width:100%;order:2}
+.sc-serbatoi .sb-bolla{width:220px;height:220px;border-radius:50%;background:#fff;border:10px solid #a7f3d0;box-shadow:0 14px 26px -16px rgba(20,33,61,.5);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#4a5266}
+.sc-serbatoi .sb-bolla strong{font-size:52px;color:#047857;line-height:1.15;white-space:nowrap}
+.sc-serbatoi .sb-bolla span{font-size:17px;font-weight:800}
+.sc-serbatoi .sb-bolla.meno{border-color:#fecdd9}
+.sc-serbatoi .sb-bolla.meno strong{color:#b91c5c}
+.sc-serbatoi .sb-frase{padding:10px 18px;border-radius:18px;background:#d1fae5;color:#065f46;font-size:17px;font-weight:800;text-align:center}
+.sc-serbatoi .sb-frase.meno{background:#fde4ec;color:#9d174d}
+.sc-serbatoi .sb-tab{width:100%;display:grid;grid-template-columns:1fr auto auto;gap:5px 18px;border-radius:22px;background:#fff;padding:12px 18px;font-size:16px;color:#4a5266}
+.sc-serbatoi .sb-tab b{text-align:right}
+.sc-serbatoi .sb-tab b.prod{color:#047857}
+.sc-serbatoi .sb-tab b.cons{color:#b91c5c}
+
+/* 3. contatore */
+.en-s-contatore,.sc-contatore{background:radial-gradient(120% 100% at 30% 0%,#2b241c,#0e0c0a 70%);color:#f6ecd9}
+.sc-contatore.largo{display:flex;gap:18px;width:1224px;height:610px}
+.sc-contatore.stretto{display:flex;flex-direction:column;gap:12px}
+.sc-contatore .ct-quadro{display:flex;flex-direction:column;justify-content:center;gap:10px;border-radius:28px;background:linear-gradient(180deg,#f7ecd2,#e8d7ae);color:#2a2012;border:9px solid #7a6136;box-shadow:inset 0 0 40px rgba(90,60,10,.35);min-width:0;padding:14px}
+.sc-contatore.largo .ct-quadro{width:800px;flex:none}
+.sc-contatore .ct-quadro svg{display:block;height:auto}
+.sc-contatore .ct-arco{fill:none;stroke:#b8862b;stroke-width:34}
+.sc-contatore .ct-arco.via{stroke:#b4233c}
+.sc-contatore .ct-arco.dai{stroke:#1f7a4d}
+.sc-contatore .ct-tacche{fill:none;stroke:#2a2012;stroke-width:30;stroke-dasharray:3 26.2}
+.sc-contatore .ct-numero{font-size:30px;font-weight:800;fill:#2a2012}
+.sc-contatore .ct-verso{font-size:23px;font-weight:800}
+.sc-contatore .ct-verso.via{fill:#9c1c33}
+.sc-contatore .ct-verso.dai{fill:#17613c}
+.sc-contatore .ct-lancetta{transform-origin:400px 380px;transform:rotate(-90deg);transition:transform 1.4s cubic-bezier(.3,1.5,.5,1);fill:#2a2012}
+.sc-contatore .ct-perno{fill:#7a6136}
+.sc-contatore .ct-perno2{fill:#f7ecd2}
+.sc-contatore .ct-lettura{text-align:center}
+.sc-contatore .ct-lettura strong{display:block;font-size:64px;font-weight:800;line-height:1.1}
+.sc-contatore .ct-lettura span{font-size:19px;font-weight:700}
+.sc-contatore.stretto .ct-lettura strong{font-size:38px}
+.sc-contatore.stretto .ct-lettura span{font-size:14px}
+.sc-contatore .ct-disco{align-self:center;width:280px;max-width:80%;height:22px;border-radius:6px;background:#2a2012;overflow:hidden;padding:5px 0;flex:none}
+.sc-contatore .ct-disco i{display:block;width:calc(100% + 16px);height:12px;background:repeating-linear-gradient(90deg,#c9a24a 0 8px,#5c4719 8px 16px);animation:sc-disco 1.2s steps(8) infinite}
+@keyframes sc-disco{from{transform:translateX(-16px)}to{transform:translateX(0)}}
+.sc-contatore .ct-lato{display:flex;flex-direction:column;gap:10px;min-width:0}
+.sc-contatore.largo .ct-lato{flex:1}
+.sc-contatore .sc-b{background:#2c261f;color:#f6ecd9}
+.sc-contatore .sc-b.att{background:#e0b64e;color:#221803}
+.sc-contatore .sc-freccia{background:#2c261f;color:#f6ecd9}
+.sc-contatore .sc-giro{color:#cdbb98}
+.sc-contatore .ct-rulli{border-radius:20px;background:#1d1914;border:1px solid #4a3f2e;padding:10px 18px;display:flex;flex-direction:column;justify-content:center;gap:6px}
+.sc-contatore.largo .ct-rulli{flex:1;min-height:0}
+.sc-contatore .ct-rulli small{font-size:17px}
+.sc-contatore .ct-rulli.prod small{color:#7fdca8}
+.sc-contatore .ct-rulli.cons small{color:#ff9aa9}
+.sc-contatore .ct-rulli>span{font-size:17px;color:#cdbb98}
+.sc-contatore .ct-cifre{display:flex;gap:5px;font-size:52px;font-weight:700;line-height:1.3}
+.sc-contatore .ct-cifre span{width:48px;text-align:center;border-radius:10px;background:linear-gradient(180deg,#000,#3a342b 50%,#000)}
+.sc-contatore .ct-cifre i{width:12px;text-align:center;font-style:normal}
+.sc-contatore .ct-cifre span.decimo{background:linear-gradient(180deg,#d9c690,#fff 50%,#d9c690);color:#1d1406}
+.sc-contatore .ct-diff{border-radius:20px;background:#1d1914;border:1px solid #4a3f2e;padding:12px 18px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:18px;color:#cdbb98}
+.sc-contatore .ct-diff strong{font-size:32px;font-weight:800;color:#7fdca8;white-space:nowrap}
+.sc-contatore .ct-diff.meno strong{color:#ff9aa9}
+
+/* 4. colonne di luce */
+.en-s-led,.sc-led{background:#000;color:#fff}
+.sc-led.largo{width:1224px;height:610px;display:flex;flex-direction:column;gap:6px;padding:8px 0}
+.sc-led.stretto{display:flex;flex-direction:column;gap:10px}
+.sc-led .ld-testa{display:flex;gap:10px 24px;align-items:center}
+.sc-led.stretto .ld-testa{flex-direction:column;align-items:stretch}
+.sc-led.largo .sc-periodi{width:580px}
+.sc-led.largo .sc-giro{flex:1}
+.sc-led .sc-b{background:transparent;color:#c6ccda;border:2px solid #262b36;border-radius:99px}
+.sc-led .sc-b.att{background:#062a33;color:#8ff0ff;border-color:#38e0ff}
+.sc-led .sc-freccia{background:#10141d;color:#c6ccda;border-radius:99px}
+.sc-led .sc-giro{color:#c6ccda}
+.sc-led .ld-numeri{display:flex;justify-content:space-between;align-items:flex-end;gap:8px}
+.sc-led .ld-num{min-width:0;text-align:center}
+.sc-led .ld-num:first-child{text-align:left}
+.sc-led .ld-num:last-child{text-align:right}
+.sc-led .ld-num small{font-size:17px}
+.sc-led .ld-num strong{font-size:88px;line-height:1;white-space:nowrap}
+.sc-led .ld-num span{font-size:28px;margin-left:6px}
+.sc-led.stretto .ld-num small{font-size:13px}
+.sc-led.stretto .ld-num strong{font-size:40px}
+.sc-led.stretto .ld-num span{font-size:16px;margin-left:3px}
+.sc-led .ld-num.prod small{color:#3dff9a}
+.sc-led .ld-num.prod strong{text-shadow:0 0 30px rgba(61,255,154,.7)}
+.sc-led .ld-num.cons small{color:#ff4d8d}
+.sc-led .ld-num.cons strong{text-shadow:0 0 30px rgba(255,77,141,.7)}
+.sc-led .ld-num.resto{color:#8ff0ff}
+.sc-led .ld-num.resto strong{font-size:58px;font-weight:800}
+.sc-led.stretto .ld-num.resto strong{font-size:30px}
+.sc-led .ld-num.resto.meno{color:#ff9ec0}
+.sc-led .sc-grafico{color:#9aa3b5}
+.sc-led .sc-tratto.prod,.sc-led .sc-alone.prod{stroke:#3dff9a}
+.sc-led .sc-tratto.cons,.sc-led .sc-alone.cons{stroke:#ff4d8d}
+.sc-led .sc-tratto.spento{stroke:#1b2130}
+.sc-led .sc-tratto.sc-ora{animation:sc-pulsa 1.4s steps(6) infinite}
+.sc-led .sc-dettaglio{color:#c6ccda;min-height:20px}
+.sc-led .ld-boxes{display:flex;gap:12px}
+.sc-led.largo .ld-boxes{flex:1;min-height:0}
+.sc-led.stretto .ld-boxes{flex-direction:column;gap:8px}
+.sc-led .ld-box{flex:1;display:flex;align-items:center;justify-content:space-between;gap:8px;border-radius:18px;border:2px solid;padding:6px 20px;min-width:0}
+.sc-led .ld-box span{display:block;font-size:16px;font-weight:800;color:#c6ccda}
+.sc-led .ld-box strong{font-size:34px;white-space:nowrap}
+.sc-led .ld-box.prod{border-color:#14633f;background:#04170e}
+.sc-led .ld-box.prod small{color:#3dff9a}
+.sc-led .ld-box.cons{border-color:#6e1f3d;background:#1a060d}
+.sc-led .ld-box.cons small{color:#ff4d8d}
+.sc-led .ld-box.resto{border-color:#155a68;background:#03161b}
+.sc-led .ld-box.resto small,.sc-led .ld-box.resto strong{color:#8ff0ff}
+.sc-led .ld-box.resto strong{font-weight:800}
+.sc-led .ld-box.resto.meno strong{color:#ff9ec0}
+
+/* 5. porcellana */
+.en-s-porcellana,.sc-porcellana{background:#eef1f5;color:#1f2937}
+.sc-porcellana.largo{display:flex;gap:20px;width:1224px;height:610px;padding:14px}
+.sc-porcellana.stretto{display:flex;flex-direction:column;gap:16px;padding:14px}
+.sc-porcellana .pc-sinistra{display:flex;flex-direction:column;gap:16px;min-width:0}
+.sc-porcellana.largo .pc-sinistra{width:576px;flex:none}
+.sc-porcellana .pc-quadranti{display:flex;justify-content:space-around;gap:14px}
+.sc-porcellana .pc-quad{width:48%;max-width:268px;aspect-ratio:1;border-radius:50%;background:#eef1f5;box-shadow:8px 8px 20px #c5cdd9,-8px -8px 20px #fff}
+.sc-porcellana .pc-quad svg{display:block;height:auto}
+.sc-porcellana .pc-pista,.sc-porcellana .pc-arco{fill:none;stroke-width:18;stroke-linecap:round}
+.sc-porcellana .pc-pista{stroke:#d8dee8}
+.sc-porcellana .pc-arco{stroke:#059669;transition:stroke-dasharray 1.2s ease}
+.sc-porcellana .cons .pc-arco{stroke:#e8590c}
+.sc-porcellana .pc-valore{font-size:60px;font-weight:300;fill:#1f2937}
+.sc-porcellana .pc-unita{font-size:18px;fill:#4b5563}
+.sc-porcellana .pc-nome{font-size:21px;font-weight:800;fill:#047857}
+.sc-porcellana .cons .pc-nome{fill:#b23f07}
+.sc-porcellana .pc-resto{display:flex;justify-content:space-between;align-items:center;gap:10px;border-radius:26px;padding:12px 24px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff;color:#4b5563}
+.sc-porcellana .pc-resto b{display:block;font-size:18px}
+.sc-porcellana .pc-resto span{font-size:15px}
+.sc-porcellana .pc-resto strong{font-size:50px;color:#047857;white-space:nowrap}
+.sc-porcellana .pc-resto.meno strong{color:#b23f07}
+.sc-porcellana.stretto .pc-resto strong{font-size:32px}
+.sc-porcellana .pc-boxes{display:flex;gap:12px}
+.sc-porcellana.largo .pc-boxes{flex:1;min-height:0}
+.sc-porcellana .pc-box{flex:1;min-width:0;border-radius:22px;padding:10px 16px;box-shadow:inset 4px 4px 10px #cbd2dc,inset -4px -4px 10px #fff;display:flex;flex-direction:column;justify-content:center;color:#4b5563}
+.sc-porcellana .pc-box strong{font-size:34px;color:#1f2937;white-space:nowrap}
+.sc-porcellana .pc-box span{font-size:14px}
+.sc-porcellana.stretto .pc-box{padding:10px}
+.sc-porcellana.stretto .pc-box strong{font-size:24px}
+.sc-porcellana .pc-box.prod small{color:#047857}
+.sc-porcellana .pc-box.cons small{color:#b23f07}
+.sc-porcellana .pc-box.diff strong{color:#047857}
+.sc-porcellana .pc-box.diff.meno strong{color:#b23f07}
+.sc-porcellana .pc-destra{display:flex;flex-direction:column;justify-content:space-between;gap:10px;border-radius:28px;padding:16px 20px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff;min-width:0}
+.sc-porcellana.largo .pc-destra{flex:1}
+.sc-porcellana .sc-periodi{gap:10px}
+.sc-porcellana .sc-b,.sc-porcellana .sc-freccia{background:#eef1f5;color:#1f2937;box-shadow:3px 3px 8px #cbd2dc,-3px -3px 8px #fff}
+.sc-porcellana .sc-b.att{background:#2f3b52;color:#fff}
+.sc-porcellana .pc-legenda{display:flex;gap:18px;font-size:15px}
+.sc-porcellana .pc-legenda .prod{color:#047857}
+.sc-porcellana .pc-legenda .cons{color:#b23f07}
+.sc-porcellana .sc-grafico{color:#4b5563}
+.sc-porcellana .sc-pieno.prod{fill:#059669}
+.sc-porcellana .sc-pieno.cons{fill:#e8590c}
+
+/* i nomi delle pinze, sotto la scena */
+#en-nomi{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:10px 0}
+.en-nome-pinza{display:flex;align-items:center;gap:8px;border:1px solid var(--bordo-card);background:var(--card);border-radius:12px;padding:6px 8px 6px 12px;font-size:14px}
+.en-nome-pinza i{width:10px;height:10px;border-radius:50%;background:var(--rosso)}
+.en-nome-pinza.fv i{background:var(--verde)}
+html[data-tocco] #en-nomi.solo-nomi{display:none}
+html[data-tocco] .en-nome-pinza{padding:8px 14px}
+html[data-tocco] #en-scena{border-radius:20px}
+
+/* sotto lo screensaver o a schermo spento le animazioni si fermano */
+body:has(#riposo:not([hidden])) .sc *,body:has(#buio:not([hidden])) .sc *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){.sc *{animation:none!important;transition:none!important}}
+
+/* le anteprime in Impostazioni */
+.temi.stili-energia{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.anteprima-energia{position:relative;overflow:hidden;width:100%;aspect-ratio:1224/610;border-radius:10px;pointer-events:none;text-align:left}
+.anteprima-energia .sc{position:absolute;left:0;top:0;transform-origin:0 0}
+.anteprima-energia .sc *{animation:none!important;transition:none!important}
+.anteprima-energia.en-s-attuale{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:42% 1fr;gap:8px;padding:10px;background:var(--fondo);border:1px solid var(--bordo-card)}
+.anteprima-energia.en-s-attuale .carta{display:block;border-radius:8px;background:var(--card);border-left:6px solid var(--verde)}
+.anteprima-energia.en-s-attuale .carta.cons{border-left-color:var(--rosso)}
+.anteprima-energia.en-s-attuale .barre{grid-column:1/-1;display:flex;align-items:flex-end;justify-content:space-around;border-radius:8px;background:var(--card);padding:6px}
+.anteprima-energia.en-s-attuale .barre i{width:7%;background:var(--verde);border-radius:3px}
+
+/* app e touchscreen: la grafica scelta colora tutta la pagina Energia */
+html:root[data-tocco][data-chiara="serbatoi"][data-chiara]{--fondo:#f3f5f8;--barra-t:#fff;--testo:#14213d;--barra:#14213d;--scelta:#14213d}
+html:root[data-tocco][data-scena]{--testo:#eef3fd;--testo2:#cdd6ea;--muto:#a8b5d2;--muto2:#a8b5d2;--fondo:#0b111f;--card:#182238;--card2:#1d2943;--btn:#25314f;--bordo-card:#273453;--linea:#222d48;--verde:#45d995;--rosso:#ff7184;--accento:#ffc857;--scelto:#2d2713;--barra:#2d2713;--barra-t:#ffc857;color-scheme:dark}
+html:root[data-tocco][data-scena="contatore"]{--testo:#f6ecd9;--muto:#cdbb98;--muto2:#cdbb98;--fondo:#14110e;--card:#1d1914;--btn:#2c261f;--bordo-card:#4a3f2e;--linea:#2c261f;--accento:#f0c65c;--barra:#2c261f;--barra-t:#f0c65c}
+html:root[data-tocco][data-scena="led"]{--testo:#fff;--muto:#9aa3b5;--muto2:#9aa3b5;--fondo:#000;--card:#0b0e14;--btn:#10141d;--bordo-card:#262b36;--linea:#161b25;--accento:#8ff0ff;--barra:#062a33;--barra-t:#8ff0ff}
+html:root[data-tocco][data-scena] body{background:var(--fondo);color:var(--testo)}
+html:root[data-tocco][data-scena] body::before{content:"";position:fixed;inset:0;z-index:-1;background:var(--fondo)}
+html:root[data-tocco][data-scena] header h1{color:var(--testo)}
+html:root[data-tocco][data-scena] #barra-tocco{background:var(--fondo);border-top:1px solid var(--linea)}
+html:root[data-tocco][data-scena] #barra-tocco button{background:var(--card);border:1px solid var(--bordo-card);color:var(--testo);box-shadow:none}
+html:root[data-tocco][data-scena] #barra-tocco button.att{background:var(--barra);color:var(--barra-t);border-color:var(--barra-t)}
+html:root[data-tocco][data-scena] #rotella{background:var(--card);border:1px solid var(--bordo-card);color:var(--testo);box-shadow:none}
+html[data-tocco][data-scena] #en-scena,html[data-tocco][data-chiara] #en-scena{border-radius:0;background:transparent}
+html[data-tocco][data-scena] #en-scena .sc,html[data-tocco][data-chiara] #en-scena .sc{background:transparent}
+.sc.stretto .sc-b{font-size:14px;padding:0 2px}
+.sc-porcellana.stretto .sc-periodi{gap:7px}
+.sc-flusso .fl-frase.guarda{background:rgba(255,200,87,.18);color:#ffd784}
+.sc-serbatoi .sb-frase.guarda{background:#fff1d6;color:#8a4b00}
+.sc-porcellana.uno .pc-quad{max-width:340px;width:70%}
+.sc-porcellana.uno .pc-quadranti{justify-content:center}
+.anteprima-energia{text-transform:none;letter-spacing:0;font-weight:400}
+.sc-serbatoi.uno .sb-tank{order:-1}
+html:not([data-tocco]) .sc-led.largo{padding:10px 16px}
 .periodi{margin-top:0!important;flex-wrap:nowrap!important;gap:6px!important} .periodi .btn{flex:1 1 auto;min-width:0;padding-left:4px!important;padding-right:4px!important}
 .riquadro{margin-top:24px;border:1px solid var(--bordo-card);background:var(--card);border-radius:12px;padding:22px;color:var(--testo2);line-height:1.6}
  dialog{background:var(--card);color:var(--testo);border:1px solid var(--accento);border-radius:12px;padding:22px;width:min(440px,92vw)}
@@ -14310,8 +14649,11 @@ const classiStile = k => k==="attuale" ? "" : " st st-"+k+(TERMO_CHIARI.includes
 const classeTermo = () => classiStile(stileTermo());
 // su app e touchscreen uno stile chiaro schiarisce tutta la pagina del termostato (non le altre)
 function segnaChiara(){
-  const d = document.documentElement.dataset, k = stileTermo();
-  if(pagina==="termostato" && TERMO_CHIARI.includes(k)) d.chiara = k; else delete d.chiara;
+  const d = document.documentElement.dataset, k = stileTermo(), e = stileEnergia();
+  const chiara = pagina==="termostato" && TERMO_CHIARI.includes(k) ? k : pagina==="energia" && ENERGIA_CHIARE.includes(e) ? e : "";
+  const scura = pagina==="energia" && e!=="attuale" && !ENERGIA_CHIARE.includes(e) ? e : "";
+  if(chiara) d.chiara = chiara; else delete d.chiara;
+  if(scura) d.scena = scura; else delete d.scena;
 }
 let nDisegno = 0;                       // ogni disegno ha le sue sfumature: i nomi non si devono ripetere
 
@@ -16200,9 +16542,9 @@ async function rimpicciolisci(f){
 // Pannello web, App e Touchscreen: ognuno le sue scelte
 const PAGINE_DI = {gweb:"web", gapp:"app", gtouch:"monitor"};
 const CHIAVI = {
-  web:{tema:"tema", schede:"schede", termo:"termo"},
-  app:{tema:"app_tema", schede:"app_schede", termo:"app_termo", stile_tasti:"app_stile_tasti", stile_centrale:"app_stile_centrale", riposo:"riposo_app"},
-  monitor:{tema:"monitor_tema", termo:"monitor_termo", schede:"monitor_schede", colonne:"monitor_colonne", stile_tasti:"stile_tasti", stile_centrale:"stile_centrale", riposo:"riposo_monitor", stile_allarme:"stile_allarme"}};
+  web:{tema:"tema", schede:"schede", termo:"termo", energia:"energia"},
+  app:{tema:"app_tema", schede:"app_schede", termo:"app_termo", energia:"app_energia", stile_tasti:"app_stile_tasti", stile_centrale:"app_stile_centrale", riposo:"riposo_app"},
+  monitor:{tema:"monitor_tema", termo:"monitor_termo", energia:"monitor_energia", schede:"monitor_schede", colonne:"monitor_colonne", stile_tasti:"stile_tasti", stile_centrale:"stile_centrale", riposo:"riposo_monitor", stile_allarme:"stile_allarme"}};
 const sceltaDi = (per, voce) => tutteLeScelte()[CHIAVI[per][voce]];
 async function scegli(per, voce, valore){
   const chiave = CHIAVI[per][voce];
@@ -16287,12 +16629,12 @@ function paginaDi(per){
   chi.id = "pagina-scelte"; chi.dataset.p = pagina;
   const pezzi = [chi, ...sceltaTema(per)];
   let dopo = null;
-  if(per==="web") pezzi.push(...sceltaForma(per), ...sceltaGraficaTermostato(per));
+  if(per==="web") pezzi.push(...sceltaForma(per), ...sceltaGraficaTermostato(per), ...sceltaGraficaEnergia(per));
   else{
-    if(per==="monitor") pezzi.push(...sceltaGraficaTermostato(per));
+    if(per==="monitor") pezzi.push(...sceltaGraficaTermostato(per), ...sceltaGraficaEnergia(per));
     if(per==="monitor"){const a = sceltaGraficaAllarme(per); pezzi.push(...a.pezzi); dopo = a.disegna}
     pezzi.push(...sceltaGraficaTasti(per));
-    if(per==="app") pezzi.push(...sceltaGraficaTermostato(per), ...sceltaForma(per));
+    if(per==="app") pezzi.push(...sceltaGraficaTermostato(per), ...sceltaGraficaEnergia(per), ...sceltaForma(per));
     else if(sceltaDi(per,"stile_tasti")==="prima") pezzi.push(...sceltaForma(per));
     pezzi.push(titoletto("Modalità","centrale"), spiegazione("Valgono con il termostato in Centralizzato. Per lo screensaver serve anche «Orologio e termostati»."), ...scelteCentrale(per));
     if(per==="monitor"){
@@ -16882,6 +17224,454 @@ function riquadroEmail(){
   return r;
 }
 
+// ---------------- le grafiche della sezione Energia (0.2.45)
+const STILI_ENERGIA = [["attuale","Attuale"],["flusso","Flusso vivo"],["serbatoi","Serbatoi"],["contatore","Contatore"],["led","Colonne di luce"],["porcellana","Porcellana"]];
+const ENERGIA_CHIARE = ["serbatoi","porcellana"];
+const stileEnergia = () => {const k = document.documentElement.dataset.energia; return STILI_ENERGIA.some(x=>x[0]===k) ? k : "attuale"};
+let nScena = 0;                    // le sfumature di ogni disegno hanno un nome loro
+
+function sv(tipo, attributi, testo){
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tipo);
+  for(const [k,v] of Object.entries(attributi||{})) e.setAttribute(k,v);
+  if(testo!==undefined) e.textContent = testo;
+  return e;
+}
+const metti = (padre, ...figli) => {padre.append(...figli); return padre};
+const scritto = (e, t) => {if(e.textContent!==t) e.textContent = t};
+const vedi = (e, si) => {e.style.display = si ? "" : "none"};
+const nW = w => w===null ? "—" : Math.round(w).toLocaleString("it-IT");
+const nK = v => v.toLocaleString("it-IT",{maximumFractionDigits: v<10?2:v<1000?1:0});
+const euroDi = (kwh, prezzo) => prezzo ? inEuro(kwh*prezzo) : "";
+
+// tutto quello che le grafiche mostrano, ricavato una volta sola dai dati di Raptor Hub
+function modelloEnergia(j, vista){
+  const d = dueSerie(j), usa = j.canali.some(c=>!c.fv), fv = d.fv;
+  const watt = f => {
+    const v = j.canali.filter(c=>!!c.fv===f && !c.muto && c.watt!==null && c.watt!==undefined);
+    return v.length ? somma(v.map(c=>f ? Math.abs(c.watt) : c.watt)) : null;
+  };
+  const wc = usa ? watt(false) : null, wp = fv ? watt(true) : null;
+  const netto = usa && fv && wc!==null && wp!==null ? wp-wc : null;
+  const kc = somma(d.cons), kp = somma(d.prod), per = vista.periodo, adesso = new Date();
+  const quando = vista.indietro ? "nel periodo" : {giorno:"oggi", settimana:"questa settimana", mese:"questo mese", anno:"quest’anno"}[per];
+  const ora = vista.indietro ? null : per==="giorno" ? adesso.getHours() : per==="settimana" ? (adesso.getDay()+6)%7
+    : per==="mese" ? adesso.getDate()-1 : adesso.getMonth();
+  const totali = {};
+  for(const [k] of PERIODI) totali[k] = {c: somma(j.canali.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(j.canali.filter(x=>x.fv).map(x=>x.totali[k]))};
+  return {usa, fv, wc, wp, netto, kc, kp, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
+    colonne: gruppi(j, d, "sopra"), prezzo: j.prezzo, prezzo_fv: j.prezzo_fv,
+    euro: fv && usa && j.prezzo && j.prezzo_fv ? kp*j.prezzo_fv-kc*j.prezzo : null};
+}
+function fraseAdesso(m){
+  if(m.usa && m.wc===null) return "La pinza dei consumi non risponde";
+  if(m.usa && m.wc<0) return "Consumo negativo: controlla il verso della pinza";
+  if(!m.fv) return "La casa sta consumando "+nW(m.wc)+" W";
+  if(!m.usa) return "Il fotovoltaico produce "+nW(m.wp)+" W";
+  if(m.netto===null) return "La pinza del fotovoltaico non risponde";
+  if(m.netto>=0) return m.wp<5 ? "In questo momento la casa non consuma" : "Il sole copre tutta la casa e avanzano "+nW(m.netto)+" W";
+  if(m.wp>20) return "Il sole copre il "+Math.round(m.wp/m.wc*100)+"% della casa, il resto arriva dalla rete";
+  return "La casa prende "+nW(m.wc)+" W dalla rete";
+}
+// quando qualcosa non va la frase cambia colore
+const daGuardare = m => (m.usa && (m.wc===null || m.wc<0)) || (m.fv && m.wp===null);
+const euroDiff = m => m.euro===null ? "" : (m.euro>=0?"+":"−")+inEuro(Math.abs(m.euro));
+
+// i tasti del periodo e le frecce, uguali per tutte le grafiche
+function controlliEnergia(finta){
+  const tag = finta ? "span" : "button";
+  const periodi = el("div","","sc-periodi"), giro = el("div","","sc-giro");
+  const tasti = PERIODI.map(([k,nome])=>{
+    const b = el(tag, nome, "sc-b"); b.dataset.periodo = k;
+    if(!finta){b.type = "button"; b.onclick = ()=>{vistaEnergia = {periodo:k, indietro:0}; caricaEnergia()}}
+    periodi.append(b); return b;
+  });
+  const prima = el(tag,"◀","sc-freccia"), titolo = el("b"), dopo = el(tag,"▶","sc-freccia");
+  if(!finta){
+    prima.type = dopo.type = "button";
+    prima.setAttribute("aria-label","Periodo precedente"); dopo.setAttribute("aria-label","Periodo successivo");
+    prima.onclick = ()=>{vistaEnergia.indietro++; caricaEnergia()};
+    dopo.onclick = ()=>{vistaEnergia.indietro--; caricaEnergia()};
+  }
+  metti(giro, prima, titolo, dopo);
+  return {periodi, giro, aggiorna(m){
+    for(const b of tasti){const si = b.dataset.periodo===m.periodo; b.classList.toggle("att",si); if(!finta) b.setAttribute("aria-pressed",si)}
+    scritto(titolo, m.titolo); if(!finta) dopo.disabled = !m.indietro;
+  }};
+}
+
+// il grafico a colonne: prodotti sopra, consumati sotto. tipo: punti, led, tonde
+function colonneEnergia(tipo, W, H){
+  const box = el("div","","sc-grafico"), det = el("div","","sc-dettaglio");
+  let impronta = "", scelta = null, ultimo = null;
+  const racconta = () => {
+    const m = ultimo, g = scelta===null ? null : m.colonne[scelta];
+    scritto(det, !g ? "Tocca una colonna per i numeri." : g.lungo+": "+[m.usa ? "consumati "+conCosto(g.cons,m.prezzo) : "",
+      m.fv ? "prodotti "+conCosto(g.prod,m.prezzo_fv) : ""].filter(Boolean).join(", "));
+  };
+  return {box, det, aggiorna(m){
+    ultimo = m;
+    if(scelta!==null && scelta>=m.colonne.length) scelta = null;
+    racconta();
+    const nuova = JSON.stringify([m.colonne, m.fv, m.ora, m.periodo]);
+    if(nuova===impronta) return;
+    impronta = nuova;
+    const n = m.colonne.length, passo = W/n, piu = Math.max(0.001, ...m.colonne.map(g=>Math.max(g.cons, g.prod)));
+    const zero = m.fv ? Math.round((H-24)/2) : H-28, alto = zero-6;
+    const svg = sv("svg",{viewBox:"0 0 "+W+" "+H, width:"100%", role:"img", "aria-label":"Energia, "+m.titolo});
+    const largo = Math.max(3, Math.min(tipo==="led" ? 34 : tipo==="punti" ? 14 : 32, passo*(tipo==="punti"?0.6:0.72)));
+    const ogni = Math.ceil(n/(W<460 ? 6 : W<700 ? 8 : 16));
+    svg.append(sv("line",{x1:0, x2:W, y1:zero, y2:zero, class:"sc-base"}));
+    m.colonne.forEach((g,i)=>{
+      const x = passo*(i+0.5), hp = g.prod>0.0005 ? Math.max(3, alto*g.prod/piu) : 0, hc = g.cons>0.0005 ? Math.max(3, alto*g.cons/piu) : 0;
+      const futura = m.ora!==null && i>m.ora && !hp && !hc, adesso = m.ora===i ? " sc-ora" : "";
+      const pezzo = (su, h, classe) => {
+        if(!h) return;
+        if(tipo==="tonde"){
+          svg.append(sv("rect",{x:x-largo/2, y:su ? zero-h : zero+2, width:largo, height:h, rx:Math.min(10, largo/2, h/2), class:"sc-pieno "+classe+adesso}));
+          return;
+        }
+        if(tipo==="punti"){
+          const da = su ? zero-largo/2-2 : zero+largo/2+2;
+          svg.append(sv("path",{d:"M"+x+" "+da+"v"+(su?-1:1)*Math.max(0.1, h-largo), "stroke-width":largo, "stroke-linecap":"round", class:"sc-tratto "+classe}));
+          return;
+        }
+        const d = "M"+x+" "+(su ? zero-4 : zero+4)+"v"+(su?-1:1)*h;
+        if(classe!=="spento") svg.append(sv("path",{d, "stroke-width":largo+8, class:"sc-alone "+classe}));
+        svg.append(sv("path",{d, "stroke-width":largo, "stroke-dasharray":"11 4", class:"sc-tratto "+classe+adesso}));
+      };
+      if(futura && tipo==="led"){ pezzo(true, Math.min(45,alto), "spento"); if(m.fv) pezzo(false, Math.min(45,alto), "spento") }
+      else if(m.fv){ pezzo(true, hp, "prod"); pezzo(false, hc, "cons") }
+      else pezzo(true, hc, "cons");
+      if(i%ogni===0) svg.append(sv("text",{x, y:H-6, "text-anchor":"middle", class:"sc-asse"}, g.nome));
+      const zona = sv("rect",{x:passo*i, y:0, width:passo, height:H, fill:"transparent", class:"sc-zona"});
+      zona.addEventListener("click",()=>{scelta = i; racconta()});
+      svg.append(zona);
+    });
+    box.replaceChildren(svg);
+  }};
+}
+const passoPassi = {giorno:"Ora per ora", settimana:"Giorno per giorno", mese:"Giorno per giorno", anno:"Mese per mese"};
+
+// ---- 1. Flusso vivo: sole, casa e rete, con i puntini che corrono
+function scenaFlusso(largo, finta){
+  const radice = el("div","","sc sc-flusso "+(largo?"largo":"stretto")), n = "fl"+(++nScena), ctl = controlliEnergia(finta);
+  const quadro = el("div","","fl-quadro"), frase = el("div","","fl-frase");
+  const svg = sv("svg",{viewBox:"0 0 848 530", width:"100%", role:"img", "aria-label":"Come si muove l'energia adesso"}), defs = sv("defs");
+  const alone = (nome, colore, forza) => {
+    const g = sv("radialGradient",{id:n+nome});
+    metti(g, sv("stop",{offset:0, "stop-color":colore, "stop-opacity":forza}), sv("stop",{offset:1, "stop-color":colore, "stop-opacity":0}));
+    defs.append(g);
+  };
+  alone("s","#ffc857",.5); alone("c","#ff7184",.42); alone("r","#45d995",.42);
+  svg.append(defs);
+  const filo = (d, classe) => {
+    const g = sv("g",{class:"fl-filo "+classe});
+    metti(g, sv("path",{d, class:"fl-tubo"}), sv("path",{d, class:"fl-punti"}));
+    svg.append(g); return g;
+  };
+  const sc = filo("M356 168C250 212 190 260 178 320","sole"), sr = filo("M492 168C598 212 658 260 670 320","rete"), rc = filo("M568 424L280 424","presa");
+  const icone = {sole:"M424 66v5M424 105v5M402 88h5M441 88h5M409 73l3 3M436 100l3 3M439 73l-3 3M412 100l-3 3",
+    casa:"M155 366l21-18 21 18M161 362v22h30v-22", rete:"M660 384l12-38 12 38M664 372h16M656 356h32M652 348h40"};
+  const nodo = (classe, x, y, sfumatura, icona) => {
+    const g = sv("g",{class:"fl-nodo "+classe}), valore = sv("text",{x, y:y+36, "text-anchor":"middle", class:"fl-valore"}), nome = sv("text",{x, y:y+68, "text-anchor":"middle", class:"fl-nome"});
+    const alon = sv("circle",{cx:x, cy:y, r:158, fill:"url(#"+n+sfumatura+")", class:"fl-alone"});
+    metti(g, alon, sv("circle",{cx:x, cy:y, r:104, class:"fl-cerchio"}), sv("path",{d:icona, class:"fl-icona"}));
+    if(classe==="sole") g.append(sv("circle",{cx:424, cy:88, r:11, class:"fl-icona"}));
+    metti(g, valore, nome); svg.append(g);
+    return {g, valore, nome, alon};
+  };
+  const sole = nodo("sole",424,130,"s",icone.sole), casa = nodo("casa",176,420,"c",icone.casa), rete = nodo("rete",672,420,"r",icone.rete);
+  metti(quadro, svg, frase);
+  const lato = el("div","","fl-lato");
+  const carta = classe => {const c = el("div","","fl-carta "+classe), t = el("small"), riga = el("div"), v = el("strong"), e = el("span"); metti(riga, v, e); metti(c, t, riga); return {c, t, v, e}};
+  const prod = carta("prod"), cons = carta("cons"), diff = carta("diff");
+  const mini = el("div","","fl-mini"), titoloMini = el("small"), graf = colonneEnergia("punti", 324, 140);
+  metti(mini, titoloMini, graf.box, graf.det);
+  metti(lato, ctl.periodi, ctl.giro, prod.c, cons.c, diff.c, mini);
+  metti(radice, quadro, lato);
+  return {nodo:radice, aggiorna(m){
+    ctl.aggiorna(m); graf.aggiorna(m); scritto(titoloMini, passoPassi[m.periodo]);
+    vedi(sole.g, m.fv); vedi(casa.g, m.usa);
+    const prelievo = m.fv ? (m.netto!==null && m.netto<0) : true;
+    scritto(sole.valore, nW(m.wp)); scritto(sole.nome, "W prodotti");
+    scritto(casa.valore, nW(m.wc)); scritto(casa.nome, "W in casa");
+    const inRete = m.fv && m.usa ? (m.netto===null ? null : Math.abs(m.netto)) : m.fv ? m.wp : m.wc;
+    scritto(rete.valore, nW(inRete)); scritto(rete.nome, prelievo && m.usa ? "W dalla rete" : "W in rete");
+    rete.g.classList.toggle("preleva", prelievo && m.usa);
+    rete.alon.setAttribute("fill","url(#"+n+(prelievo && m.usa ? "c" : "r")+")");
+    const corre = (f, c_e, si) => {vedi(f, c_e); f.classList.toggle("fermo", !si)};
+    corre(sc, m.fv && m.usa, m.wp>5 && m.wc>5);
+    corre(sr, m.fv && (!m.usa || !prelievo), m.usa ? m.netto>5 : m.wp>5);
+    corre(rc, m.usa && prelievo, m.fv ? m.netto<-5 : m.wc>5);
+    scritto(frase, fraseAdesso(m)); frase.classList.toggle("guarda", daGuardare(m));
+    svg.setAttribute("viewBox", m.fv ? "0 0 848 530" : "0 236 848 300");     // senza sole non resta un buco in alto
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, m.fv && m.usa);
+    scritto(prod.t, "Prodotti "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.e, euroDi(m.kp,m.prezzo_fv));
+    scritto(cons.t, "Consumati "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.e, euroDi(m.kc,m.prezzo));
+    scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.e, euroDiff(m));
+    diff.c.classList.toggle("meno", m.kp<m.kc);
+  }};
+}
+
+// ---- 2. Serbatoi: quello che si e prodotto e quello che si e consumato, come liquidi
+function scenaSerbatoi(largo, finta){
+  const radice = el("div","","sc sc-serbatoi "+(largo?"largo":"stretto")), ctl = controlliEnergia(finta);
+  const testa = metti(el("div","","sb-testa"), ctl.periodi, ctl.giro);
+  const onda = classe => {
+    const d = el("div","","sb-onda "+classe), s = sv("svg",{viewBox:"0 0 480 30", preserveAspectRatio:"none", "aria-hidden":"true"});
+    s.append(sv("path",{d:"M0 15q30-20 60 0t60 0t60 0t60 0t60 0t60 0t60 0t60 0V30H0Z"}));
+    d.append(s); return d;
+  };
+  // il numero sta dentro il liquido quando ci sta tutto, altrimenti galleggia sopra le onde
+  const serbatoio = classe => {
+    const c = el("div","","sb-tank "+classe), nome = el("b"), adesso = el("span");
+    const numero = el("div","","sb-num"), v = el("strong"), s = el("span"), liquido = el("div","","sb-liquido");
+    metti(numero, v, s);
+    metti(liquido, onda("dietro"), onda("davanti"));
+    for(const k of [0,1,2]) liquido.append(el("i","","sb-bolle b"+k));
+    metti(c, metti(el("div","","sb-cima"), nome, adesso), liquido, numero);
+    return {c, metti(titolo, watt, kwh, soldi, quanto){
+      scritto(nome, titolo); scritto(adesso, "adesso "+nW(watt)+" W");
+      scritto(v, nK(kwh)); scritto(s, "kWh"+(soldi ? ", "+soldi : ""));
+      const alta = c.clientHeight || (largo?520:330), pieno = alta*(kwh>0 ? .08+.64*quanto : .03), blocco = numero.offsetHeight || (largo?135:75);
+      const dentro = pieno>=blocco+24;
+      liquido.style.height = pieno.toFixed(0)+"px"; liquido.style.setProperty("--sale", pieno.toFixed(0)+"px");
+      numero.classList.toggle("dentro", dentro);
+      numero.style.bottom = (dentro ? Math.max(12, Math.min((pieno-blocco)/2, largo?40:22)) : pieno+(largo?44:34)).toFixed(0)+"px";
+    }};
+  };
+  const prod = serbatoio("prod"), cons = serbatoio("cons");
+  const mezzo = el("div","","sb-mezzo"), bolla = el("div","","sb-bolla"), bv = el("strong"), frase = el("div","","sb-frase"), tabella = el("div","","sb-tab");
+  metti(bolla, el("small","Differenza"), bv, el("span","kWh"));
+  metti(mezzo, bolla, frase, tabella);
+  metti(radice, testa, metti(el("div","","sb-corpo"), prod.c, mezzo, cons.c));
+  return {nodo:radice, aggiorna(m){
+    ctl.aggiorna(m);
+    const piu = Math.max(0.001, m.kp, m.kc);
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(bolla, m.fv && m.usa); radice.classList.toggle("uno", !(m.fv && m.usa));
+    prod.metti("Prodotti", m.wp, m.kp, euroDi(m.kp,m.prezzo_fv), m.kp/piu);
+    cons.metti("Consumati", m.wc, m.kc, euroDi(m.kc,m.prezzo), m.kc/piu);
+    scritto(bv, conSegno(m.kp-m.kc)); bolla.classList.toggle("meno", m.kp<m.kc);
+    scritto(frase, m.fv && m.usa ? (m.kp>=m.kc ? "Hai prodotto più del consumo" : "Hai consumato più del prodotto")+(euroDiff(m) ? ", "+euroDiff(m) : "") : fraseAdesso(m));
+    frase.classList.toggle("meno", m.fv && m.kp<m.kc); frase.classList.toggle("guarda", daGuardare(m));
+    const righe = [["kWh", m.fv ? "Prodotti" : null, m.usa ? "Consumati" : null]];
+    for(const [k,nome] of PERIODI) if(k!=="giorno") righe.push([nome, m.fv ? nK(m.totali[k].p) : null, m.usa ? nK(m.totali[k].c) : null]);
+    const impronta = JSON.stringify(righe);
+    if(tabella.dataset.impronta!==impronta){
+      tabella.dataset.impronta = impronta;
+      tabella.style.gridTemplateColumns = "1fr"+" auto".repeat((m.fv?1:0)+(m.usa?1:0));
+      tabella.replaceChildren(...righe.flatMap(([a,p,c])=>[el("span",a), ...(p===null?[]:[el("b",p,"prod")]), ...(c===null?[]:[el("b",c,"cons")])]));
+    }
+  }};
+}
+
+// ---- 3. Contatore: la lancetta e i rulli dei contatori di una volta
+function scenaContatore(largo, finta){
+  const radice = el("div","","sc sc-contatore "+(largo?"largo":"stretto")), ctl = controlliEnergia(finta);
+  const quadro = el("div","","ct-quadro");
+  const svg = sv("svg",{viewBox:"20 20 760 400", width:"100%", role:"img", "aria-label":"Potenza di adesso"});
+  const sinistra = sv("path",{d:"M80 380A320 320 0 0 1 400 60", class:"ct-arco"}), destra = sv("path",{d:"M400 60A320 320 0 0 1 720 380", class:"ct-arco"});
+  metti(svg, sinistra, destra, sv("path",{d:"M112 380A288 288 0 0 1 688 380", class:"ct-tacche"}));
+  const posti = [[150,388],[183,263],[275,171],[400,140],[525,171],[617,263],[650,388]].map(([x,y])=>{const t = sv("text",{x, y, "text-anchor":"middle", class:"ct-numero"}); svg.append(t); return t});
+  const prelevi = sv("text",{x:232, y:320, "text-anchor":"middle", class:"ct-verso via"}, "PRELEVI"), cedi = sv("text",{x:578, y:320, "text-anchor":"middle", class:"ct-verso dai"}, "CEDI");
+  const lancetta = sv("g",{class:"ct-lancetta"});
+  lancetta.append(sv("path",{d:"M394 392L399 92h2l5 300Z"}));
+  metti(svg, prelevi, cedi, lancetta, sv("circle",{cx:400, cy:380, r:26, class:"ct-perno"}), sv("circle",{cx:400, cy:380, r:9, class:"ct-perno2"}));
+  const lettura = el("div","","ct-lettura"), grande = el("strong"), sotto = el("span"), disco = el("div","","ct-disco");
+  disco.append(el("i"));
+  metti(lettura, grande, sotto);
+  metti(quadro, svg, lettura, disco);
+  const lato = el("div","","ct-lato");
+  const rulli = classe => {
+    const c = el("div","","ct-rulli "+classe), t = el("small"), giri = el("div","","ct-cifre"), soldi = el("span");
+    giri.setAttribute("role","img"); metti(c, t, giri, soldi);
+    return {c, metti(titolo, kwh, testo){
+      scritto(t, titolo); scritto(soldi, testo);
+      const [intero, decimo] = kwh.toFixed(1).split("."), cifre = intero.padStart(3,"0");
+      if(giri.dataset.v===cifre+decimo) return;
+      giri.dataset.v = cifre+decimo;
+      giri.replaceChildren(...[...cifre].map(x=>el("span",x)), el("i",","), el("span",decimo,"decimo"));
+      giri.setAttribute("aria-label", nK(kwh)+" chilowattora");
+    }};
+  };
+  const prod = rulli("prod"), cons = rulli("cons"), diff = el("div","","ct-diff"), dv = el("strong");
+  metti(diff, el("b","Differenza"), dv);
+  metti(lato, ctl.periodi, ctl.giro, prod.c, cons.c, diff);
+  metti(radice, quadro, lato);
+  return {nodo:radice, aggiorna(m){
+    ctl.aggiorna(m);
+    const doppio = m.fv && m.usa, valore = doppio ? m.netto : m.fv ? m.wp : m.wc;
+    const kw = Math.abs(valore||0)/1000, tetto = [3,6,9,12,15,30,60].find(x=>x>=kw) || 60;
+    const corto = v => v.toLocaleString("it-IT",{maximumFractionDigits:1});
+    const scala = doppio ? [3,2,1,0,1,2,3].map(k=>corto(tetto*k/3)) : [0,1,2,3,4,5,6].map(k=>corto(tetto*k/6));
+    posti.forEach((t,i)=>scritto(t, scala[i]));
+    const gradi = valore===null ? (doppio?0:-90) : doppio ? Math.max(-90, Math.min(90, valore/(tetto*1000)*90)) : Math.max(-90, Math.min(90, -90+Math.max(0,valore)/(tetto*1000)*180));
+    lancetta.style.transform = "rotate("+gradi.toFixed(1)+"deg)";
+    sinistra.classList.toggle("via", doppio); destra.classList.toggle("dai", doppio);
+    vedi(prelevi, doppio); vedi(cedi, doppio);
+    scritto(grande, valore===null ? "— W" : (doppio && valore>0 ? "+" : doppio && valore<0 ? "−" : "")+nW(Math.abs(valore))+" W");
+    scritto(sotto, doppio ? (valore===null ? fraseAdesso(m) : (valore>=0 ? "avanzano" : "arrivano dalla rete")+": sole "+nW(m.wp)+" W, casa "+nW(m.wc)+" W")
+      : m.fv ? "prodotti adesso" : "consumati adesso");
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff, doppio);
+    prod.metti("Prodotti "+m.quando+", kWh", m.kp, m.prezzo_fv ? "valgono "+euroDi(m.kp,m.prezzo_fv) : "");
+    cons.metti("Consumati "+m.quando+", kWh", m.kc, m.prezzo ? "costano "+euroDi(m.kc,m.prezzo) : "");
+    scritto(dv, conSegno(m.kp-m.kc)+" kWh"); diff.classList.toggle("meno", m.kp<m.kc);
+  }};
+}
+
+// ---- 4. Colonne di luce: i numeri grandi e le ore che si accendono
+function scenaLed(largo, finta){
+  const radice = el("div","","sc sc-led "+(largo?"largo":"stretto")), ctl = controlliEnergia(finta);
+  const testa = metti(el("div","","ld-testa"), ctl.periodi, ctl.giro);
+  const numero = classe => {const c = el("div","","ld-num "+classe), t = el("small"), v = el("strong"), u = el("span","W"); metti(c, t, metti(el("div"), v, u)); return {c, t, v}};
+  const sole = numero("prod"), resto = numero("resto"), casa = numero("cons");
+  const graf = colonneEnergia("led", largo?1224:400, largo?290:250);
+  const casella = classe => {const c = el("div","","ld-box "+classe), t = el("small"), s = el("span"), v = el("strong"); metti(c, metti(el("div"), t, s), v); return {c, t, s, v}};
+  const prod = casella("prod"), cons = casella("cons"), diff = casella("resto");
+  metti(radice, testa, metti(el("div","","ld-numeri"), sole.c, resto.c, casa.c), graf.box, graf.det, metti(el("div","","ld-boxes"), prod.c, cons.c, diff.c));
+  return {nodo:radice, aggiorna(m){
+    ctl.aggiorna(m); graf.aggiorna(m);
+    vedi(sole.c, m.fv); vedi(casa.c, m.usa); vedi(resto.c, m.fv && m.usa);
+    scritto(sole.t, "Sole adesso"); scritto(sole.v, nW(m.wp));
+    scritto(casa.t, "Casa adesso"); scritto(casa.v, nW(m.wc));
+    scritto(resto.t, m.netto!==null && m.netto<0 ? "Dalla rete" : "Avanzano"); scritto(resto.v, nW(m.netto===null ? null : Math.abs(m.netto)));
+    resto.c.classList.toggle("meno", m.netto!==null && m.netto<0);
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, m.fv && m.usa);
+    scritto(prod.t, "Prodotti "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.s, euroDi(m.kp,m.prezzo_fv));
+    scritto(cons.t, "Consumati "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.s, euroDi(m.kc,m.prezzo));
+    scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.s, euroDiff(m));
+    diff.c.classList.toggle("meno", m.kp<m.kc);
+  }};
+}
+
+// ---- 5. Porcellana: quadranti in rilievo e colonne tonde
+function scenaPorcellana(largo, finta){
+  const radice = el("div","","sc sc-porcellana "+(largo?"largo":"stretto")), ctl = controlliEnergia(finta);
+  const quadrante = (classe, nome) => {
+    const c = el("div","","pc-quad "+classe), svg = sv("svg",{viewBox:"0 0 284 284", width:"100%", role:"img", "aria-label":nome+" adesso"});
+    const giro = sv("g",{transform:"rotate(135 142 142)"}), arco = sv("circle",{cx:142, cy:142, r:114, class:"pc-arco", "stroke-dasharray":"0 716"});
+    metti(giro, sv("circle",{cx:142, cy:142, r:114, class:"pc-pista", "stroke-dasharray":"537 716"}), arco);
+    const valore = sv("text",{x:142, y:148, "text-anchor":"middle", class:"pc-valore"});
+    metti(svg, giro, valore, sv("text",{x:142, y:176, "text-anchor":"middle", class:"pc-unita"}, "watt"), sv("text",{x:142, y:218, "text-anchor":"middle", class:"pc-nome"}, nome));
+    c.append(svg);
+    return {c, metti(w, tetto){
+      scritto(valore, nW(w));
+      const q = w===null ? 0 : Math.max(0, Math.min(1, w/tetto));
+      arco.style.strokeDasharray = (537*q).toFixed(1)+" 716"; arco.style.opacity = q>0.004 ? 1 : 0;
+    }};
+  };
+  const sole = quadrante("prod","Sole"), casa = quadrante("cons","Casa");
+  const resto = el("div","","pc-resto"), rt = el("b"), rs = el("span"), rv = el("strong");
+  metti(resto, metti(el("div"), rt, rs), rv);
+  const casella = classe => {const c = el("div","","pc-box "+classe), t = el("small"), v = el("strong"), s = el("span"); metti(c, t, v, s); return {c, t, v, s}};
+  const prod = casella("prod"), cons = casella("cons"), diff = casella("diff");
+  const sinistra = metti(el("div","","pc-sinistra"), metti(el("div","","pc-quadranti"), sole.c, casa.c), resto, metti(el("div","","pc-boxes"), prod.c, cons.c, diff.c));
+  const graf = colonneEnergia("tonde", largo?536:360, largo?370:260), legenda = el("div","","pc-legenda"), lp = el("b","Sopra: prodotti","prod"), lc = el("b","","cons");
+  metti(legenda, lp, lc);
+  const destra = metti(el("div","","pc-destra"), ctl.periodi, ctl.giro, legenda, graf.box, graf.det);
+  metti(radice, sinistra, destra);
+  return {nodo:radice, aggiorna(m){
+    ctl.aggiorna(m); graf.aggiorna(m);
+    vedi(sole.c, m.fv); vedi(casa.c, m.usa);
+    const tetto = Math.max(3000, Math.ceil(Math.max(m.wp||0, m.wc||0)/1000)*1000);
+    sole.metti(m.wp, tetto); casa.metti(m.wc, tetto);
+    const doppio = m.fv && m.usa, meno = m.netto!==null && m.netto<0;
+    scritto(rt, !doppio ? "Adesso" : meno ? "Adesso prelevi" : "Adesso avanzano");
+    scritto(rs, !doppio ? (m.fv?"dal sole":"in casa") : meno ? "dalla rete" : "vanno in rete");
+    scritto(rv, doppio ? (m.netto===null ? "— W" : (meno?"−":"+")+nW(Math.abs(m.netto))+" W") : nW(m.fv?m.wp:m.wc)+" W");
+    resto.classList.toggle("meno", meno || !m.fv);
+    vedi(resto, doppio); radice.classList.toggle("uno", !doppio);      // con un solo quadrante il numero c'e gia
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, doppio);
+    scritto(prod.t, "Prodotti"); scritto(prod.v, nK(m.kp)); scritto(prod.s, "kWh"+(m.prezzo_fv ? ", "+euroDi(m.kp,m.prezzo_fv) : ""));
+    scritto(cons.t, "Consumati"); scritto(cons.v, nK(m.kc)); scritto(cons.s, "kWh"+(m.prezzo ? ", "+euroDi(m.kc,m.prezzo) : ""));
+    scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)); scritto(diff.s, "kWh"+(euroDiff(m) ? ", "+euroDiff(m) : ""));
+    diff.c.classList.toggle("meno", m.kp<m.kc);
+    vedi(lp, m.fv); scritto(lc, m.fv ? "Sotto: consumati" : "Consumati");
+  }};
+}
+const SCENE_ENERGIA = {flusso:scenaFlusso, serbatoi:scenaSerbatoi, contatore:scenaContatore, led:scenaLed, porcellana:scenaPorcellana};
+
+// la scena si adatta allo spazio: sul touchscreen sta tutta nello schermo, altrove riempie la larghezza
+function adattaScena(){
+  const box = $("#en-scena");
+  if(!box || box.hidden || !box.scena) return;
+  const radice = $("#energia"), W = radice.clientWidth, sc = box.scena.nodo, dati = document.documentElement.dataset;
+  if(!W) return;
+  const tocco = "tocco" in dati, zoom = parseFloat(document.documentElement.style.zoom) || 1;
+  const largo = W>=760 && !(tocco && innerHeight>innerWidth);
+  if(box.largo!==largo){disegnaScena(energiaUltima); return}
+  let alto = 0;
+  for(let e = box; e; e = e.offsetParent) alto += e.offsetTop;
+  const nomi = $("#en-nomi"), sotto = nomi.hidden || !nomi.offsetHeight ? 0 : nomi.offsetHeight+14;
+  const libero = innerHeight/zoom-alto-($("#barra-tocco")?.offsetHeight||0)-8-sotto;
+  let s, largoVero;
+  if(largo){
+    sc.style.width = "1224px";
+    s = tocco ? Math.max(Math.min(W/1224, libero/610), Math.min(W/1224, 0.7)) : Math.min(W/1224, 1.2);
+    largoVero = 1224;
+  }else{
+    largoVero = Math.max(300, Math.min(600, W));
+    sc.style.width = largoVero+"px";
+    s = tocco && W>600 ? Math.max(1, Math.min(W/600, libero/sc.offsetHeight)) : 1;
+  }
+  sc.style.transform = s===1 ? "none" : "scale("+s.toFixed(4)+")";
+  box.style.width = Math.floor(largoVero*s)+"px";
+  box.style.height = Math.ceil(sc.offsetHeight*s)+"px";
+}
+function disegnaScena(j){
+  const box = $("#en-scena"), stile = stileEnergia();
+  if(!box || !j) return;
+  const W = $("#energia").clientWidth || 800, largo = W>=760 && !("tocco" in document.documentElement.dataset && innerHeight>innerWidth);
+  const usa = j.canali.some(c=>!c.fv), fv = j.canali.some(c=>c.fv), chiave = [stile,largo,usa,fv].join();
+  if(box.dataset.chiave!==chiave){
+    box.dataset.chiave = chiave; box.className = "en-s-"+stile; box.largo = largo;
+    box.scena = SCENE_ENERGIA[stile](largo);
+    box.replaceChildren(box.scena.nodo);
+  }
+  box.scena.aggiorna(modelloEnergia(j, vistaEnergia));
+  pinzeSotto(j);
+  adattaScena();
+}
+// i nomi delle pinze sotto la scena: per cambiarli, e per vederle una per una quando sono piu di due
+function pinzeSotto(j){
+  const box = $("#en-nomi");
+  const piu = j.canali.filter(c=>!c.fv).length>1 || j.canali.filter(c=>c.fv).length>1;
+  box.classList.toggle("solo-nomi", !piu);
+  const impronta = JSON.stringify(j.canali.map(c=>[c.k,c.nome,c.fv,c.muto, c.watt===null?null:Math.round(c.watt)]));
+  if(box.dataset.impronta===impronta) return;
+  box.dataset.impronta = impronta;
+  box.replaceChildren(...j.canali.map(c=>{
+    const d = el("div","","en-nome-pinza "+(c.fv?"fv":"cons")), matita = bottone("✎","",()=>rinominaPinza(c));
+    matita.classList.add("en-matita"); matita.title = "Cambia il nome";
+    metti(d, el("i"), el("b",c.nome), el("span", c.muto ? "non risponde" : c.watt===null ? "—" : nW(c.fv ? Math.abs(c.watt) : c.watt)+" W"), matita);
+    return d;
+  }));
+}
+// le anteprime in Impostazioni: la grafica vera, in piccolo, con numeri di prova
+function anteprimaEnergia(stile){
+  const a = el("div","","anteprima-energia en-s-"+stile);
+  if(stile==="attuale"){
+    for(const c of ["prod","cons"]) a.append(el("i","","carta "+c));
+    const g = el("div","","barre"); for(const h of [20,35,55,80,95,70,45,30]){const b = el("i"); b.style.height = h+"%"; g.append(b)}
+    a.append(g); return a;
+  }
+  const prodotti = [0,0,0,0,0,0,.05,.2,.6,1.1,1.6,2.1,2.4,2.3,1.9,1.2,.5,.1,0,0,0,0,0,0];
+  const consumati = [.2,.2,.2,.2,.2,.2,.4,1,1.5,.6,.5,.7,1.2,.9,.5,.4,.6,1.1,1.6,1.3,.9,.6,.4,.3];
+  const giro = {canali:[{fv:false, watt:1240, totali:{giorno:6.8, settimana:48.3, mese:212, anno:2480}}, {fv:true, watt:2310, totali:{giorno:11.2, settimana:61, mese:240, anno:3110}}],
+    grafico:{titolo:"Oggi", etichette:prodotti.map((x,i)=>String(i)), serie:[consumati.map(v=>v*0.45), prodotti.map(v=>v*0.8)]}, prezzo:0.25, prezzo_fv:0.1};
+  const scena = SCENE_ENERGIA[stile](true, true);
+  scena.aggiorna(Object.assign(modelloEnergia(giro, {periodo:"giorno", indietro:0}), {ora:null}));
+  a.append(scena.nodo);
+  new ResizeObserver(()=>{if(a.clientWidth) scena.nodo.style.transform = "scale("+(a.clientWidth/1224).toFixed(4)+")"}).observe(a);
+  return a;
+}
+function sceltaGraficaEnergia(per){
+  const inUso = sceltaDi(per,"energia") || "attuale";
+  const g = scelteCon(per, "energia", STILI_ENERGIA, inUso, "stili-energia", anteprimaEnergia);
+  return [titoletto("Grafica","dell'energia"), spiegazione(per==="web" ? "Cambia il disegno della pagina Energia: i numeri sono gli stessi."
+    : "I numeri sono gli stessi. La grafica scelta colora tutta la pagina Energia."), g];
+}
+
 // ---------------- energia
 const COLORI_PINZE = ["#1d9e75","#7f77dd","#e8850c","#378add","#d4537e","#ba7517"];
 const PERIODI = [["giorno","Oggi"],["settimana","Settimana"],["mese","Mese"],["anno","Anno"]];
@@ -16933,7 +17723,13 @@ function paginaEnergia(){
     if(!x.ok){const j = await x.json().catch(()=>({})); avvisa("Prezzo", typeof j.detail==="string"?j.detail:"Numero non valido")} else caricaEnergia();
   }); salva.style.marginTop = "12px";
   costo.append(el("h3","Prezzi e canali"), el("div","Che cosa misura ogni pinza?","muto"), tipi, m, salva);
-  radice.append(vuoto, pinze, storico, file, costo); $("#vista").append(radice);
+  const scena = el("div"), nomi = el("div"); scena.id = "en-scena"; nomi.id = "en-nomi"; scena.hidden = nomi.hidden = true;
+  radice.append(vuoto, scena, nomi, pinze, storico, file, costo); $("#vista").append(radice);
+  let largoScena = 0;
+  new ResizeObserver(()=>{
+    if(!radice.isConnected || radice.clientWidth===largoScena) return;
+    largoScena = radice.clientWidth; requestAnimationFrame(adattaScena);
+  }).observe(radice);
   const mio = ++energiaGiro;
   caricaEnergia(true);
   const orologio = setInterval(()=>{
@@ -16951,8 +17747,11 @@ async function caricaEnergia(primaVolta){
   const radice = $("#energia");
   if(!radice || chiesto.periodo!==vistaEnergia.periodo || chiesto.indietro!==vistaEnergia.indietro) return;
   energiaUltima = j;
-  const [vuoto, pinze, storico, file, costo] = radice.children, ci = j.canali.length>0;
-  vuoto.hidden = ci; storico.hidden = file.hidden = costo.hidden = !ci;
+  const [vuoto, scena, nomi, pinze, storico, file, costo] = radice.children, ci = j.canali.length>0;
+  const nuova = ci && stileEnergia()!=="attuale";      // una delle grafiche scelte in Impostazioni
+  vuoto.hidden = ci; file.hidden = costo.hidden = !ci;
+  storico.hidden = !ci || nuova; scena.hidden = nomi.hidden = !nuova; pinze.hidden = nuova;
+  segnaChiara();
   vuoto.textContent = j.shelly ? "Non vedo ancora nessuna pinza: controlla che lo Shelly EM sia alimentato e raggiungibile."
     : "Qui vedi i consumi misurati con le pinze di uno Shelly EM. Aggiungilo dalla Dashboard e torna qui.";
   const carta = c => {
@@ -16986,7 +17785,8 @@ async function caricaEnergia(primaVolta){
   for(const b of $("#en-periodi").children) b.classList.toggle("giallo", b.dataset.periodo===chiesto.periodo);
   $("#en-titolo").textContent = j.grafico.titolo;
   $("#en-dopo").disabled = !chiesto.indietro;
-  disegnaEnergia(j);
+  if(nuova) disegnaScena(j);
+  else{scena.replaceChildren(); delete scena.dataset.chiave; scena.scena = null; disegnaEnergia(j)}
   $("#en-totali").replaceChildren(...j.canali.map((c,i)=>{
     const d = el("div"), punto = el("i"); punto.style.background = c.fv ? "var(--verde)" : "var(--rosso)";
     d.append(punto, c.nome+": "+conCosto(j.grafico.serie[i].reduce((a,b)=>a+b,0), c.fv?j.prezzo_fv:j.prezzo)); return d;
