@@ -1334,10 +1334,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.46"
+VERSIONE = "0.2.47"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.47", [
+        ("nuovo", "Energia: se una pinza sta sul cavo del contatore, in «Prezzi e canali» (pannello web) scegli «Contatore»: la casa viene calcolata da contatore e fotovoltaico, e vedi quanto prelevi e quanto immetti."),
+        ("migliorato", "Energia: su tutte le grafiche compaiono i nomi delle pinze, quelli scritti sullo Shelly oppure quelli che scegli tu."),
+        ("nuovo", "Energia: su tutte le grafiche vedi quanta potenza usa la casa adesso, quanta arriva dal fotovoltaico e quanta dalla rete."),
+        ("nuovo", "Energia: in «Prezzi e canali» (pannello web) puoi cambiare il nome di ogni pinza."),
+        ("corretto", "Energia: con la pinza indicata come «Contatore», le frecce non mandano più in rete l'energia che stai consumando in casa."),
+    ]),
     ("0.2.46", [
         ("migliorato", "Orari del termostato: Salva e Annulla compaiono accanto alla ✕ solo sulla fascia che stai cambiando, senza più scorrere in fondo. Salva la registra subito, Annulla la riporta com'era."),
         ("migliorato", "Orari del termostato: la ✕ elimina la fascia dopo una conferma. In alto c'è il tasto Chiudi, che avvisa se hai modifiche non salvate."),
@@ -3093,6 +3100,7 @@ FILE_ENERGIA = CARTELLA / "energia.json"   # nomi dati alle pinze e prezzo del k
 ORA = 3600
 energia_blocco = threading.RLock()
 RESO = 100               # l'energia in senso contrario si salva come canale + 100
+RETE = ("rete", "rete_inv")      # pinza sul contatore (scambio con la rete), anche montata al contrario
 adesso_energia = {}      # (id, canale) -> ultimi watt e volt
 contatori_ultimi = {}    # (id, canale) -> (totale in Wh segnato dal contatore, quando)
 da_scrivere = {}         # (id, canale, inizio dell'ora) -> Wh non ancora su disco
@@ -3262,7 +3270,7 @@ def recupera_storico(elenco):
 def canali_energia():
     """Le pinze dei contatori presenti, con il nome scelto."""
     conf = leggi_json(FILE_ENERGIA, {})
-    nomi, tipi = conf.get("nomi", {}), conf.get("tipi", {})
+    nomi, tipi, sullo = conf.get("nomi", {}), conf.get("tipi", {}), conf.get("da_shelly", {})
     with energia_blocco:
         chiavi = set(adesso_energia)
         with contextlib.closing(archivio()) as db:
@@ -3274,10 +3282,48 @@ def canali_energia():
         base = f"Canale {canale + 1}"
         if piu_di_uno:
             base = f"{dispositivi[ident].get('name', 'Shelly')} · {base.lower()}"
-        fv = tipi.get(f"{ident}:{canale}") == "fv"
-        elenco.append({"k": f"{ident}:{canale}", "chiave": (ident, canale), "nome": nomi.get(f"{ident}:{canale}") or base,
-                       "fv": fv, "fonte": fonte_fv(ident, canale) if fv else (ident, canale)})
+        tipo = tipi.get(f"{ident}:{canale}")
+        tipo = tipo if tipo in ("fv",) + RETE else "consumo"
+        partenza = sullo.get(f"{ident}:{canale}") or base
+        elenco.append({"k": f"{ident}:{canale}", "chiave": (ident, canale), "nome": nomi.get(f"{ident}:{canale}") or partenza, "partenza": partenza,
+                       "tipo": tipo, "fv": tipo == "fv", "fonte": fonte_fv(ident, canale) if tipo == "fv" else (ident, canale)})
     return elenco
+
+
+def vista_energia(canali):
+    """Le voci da mostrare: con una pinza sul contatore, al posto suo c'e la casa, calcolata."""
+    rete = [c for c in canali if c["tipo"] in RETE]
+    if not rete:
+        return canali
+    casa = {"k": "casa", "chiave": rete[0]["chiave"], "nome": leggi_json(FILE_ENERGIA, {}).get("nomi", {}).get("casa") or "Casa",
+            "tipo": "casa", "fv": False}
+    return [casa] + [c for c in canali if c["fv"]] + [c for c in canali if c["tipo"] == "consumo"]
+
+
+def bilancio(canali, leggi):
+    """(prelevati, immessi, {voce: valore}). La casa e quello che arriva dalla rete, meno quello che ci va,
+    piu quello che esce dal fotovoltaico. leggi((id, contatore)) da l'energia contata in quel verso."""
+    prel = imm = usciti = 0.0
+    valori = {}
+    for c in canali:
+        ident, n = c["chiave"]
+        if c["tipo"] in RETE:
+            a, b = leggi((ident, n)), leggi((ident, n + RESO))
+            if c["tipo"] == "rete_inv":
+                a, b = b, a
+            prel, imm = prel + a, imm + b
+        elif c["fv"]:
+            netto = leggi(c["fonte"]) - leggi((ident, n if c["fonte"][1] == n + RESO else n + RESO))
+            usciti += netto
+            valori[c["k"]] = max(0.0, netto)
+        else:
+            valori[c["k"]] = leggi(c["fonte"])
+    valori["casa"] = max(0.0, prel - imm + usciti)
+    return prel, imm, valori
+
+
+def nome_rete(canali):
+    return " + ".join(c["nome"] for c in canali if c["tipo"] in RETE)
 
 
 def fonte_fv(ident, canale):
@@ -3328,6 +3374,20 @@ def ore_tra(a, b):
 
 def grafico_energia(periodo, indietro, canali):
     a, b, titolo, etichette, colonna = periodo_energia(periodo, indietro)
+    if any(c["tipo"] in RETE for c in canali):      # le voci sono quelle di vista_energia
+        n = len(etichette)
+        voci = {c["k"]: [0.0] * n for c in vista_energia(canali)}
+        prel, imm = [0.0] * n, [0.0] * n
+        dati = ore_tra(time.mktime(a.timetuple()), time.mktime(b.timetuple()))
+        for h in {k[2] for k in dati}:
+            su, giu, valori = bilancio(canali, lambda k: dati.get((*k, h), 0) / 1000)
+            i = colonna(time.localtime(h))
+            prel[i] += su
+            imm[i] += giu
+            for k, serie in voci.items():
+                serie[i] += valori.get(k, 0)
+        tondi = lambda v: [round(x, 3) for x in v]
+        return {"titolo": titolo, "etichette": etichette, "serie": [tondi(v) for v in voci.values()], "prel": tondi(prel), "imm": tondi(imm)}
     serie = {c["fonte"]: [0.0] * len(etichette) for c in canali}
     for (ident, canale, h), wh in ore_tra(time.mktime(a.timetuple()), time.mktime(b.timetuple())).items():
         if (ident, canale) in serie:
@@ -3372,6 +3432,19 @@ def csv_consumi(periodo, indietro=0):
     dati = ore_tra(a, b)
     uscita = io.StringIO()
     foglio = csv.writer(uscita, delimiter=";")
+    if any(c["tipo"] in RETE for c in canali):
+        vista, rete = vista_energia(canali), nel_foglio(nome_rete(canali))
+        numero = lambda v, n=3: f"{v:.{n}f}".replace(".", ",")
+        foglio.writerow(["Data", "Ora"] + [nel_foglio(c["nome"]) + " (kWh)" for c in vista] + [rete + " prelevati (kWh)", rete + " immessi (kWh)"]
+                        + (["Costo prelevati (€)"] if prezzo else []) + (["Ricavo immessi (€)"] if prezzo_fv else []))
+        chiavi = {(c["chiave"][0], n) for c in canali for n in (c["chiave"][1], c["chiave"][1] + RESO)}
+        for h in sorted({k[2] for k in dati if k[:2] in chiavi}):
+            t = time.localtime(h)
+            su, giu, valori = bilancio(canali, lambda k: dati.get((*k, h), 0) / 1000)
+            foglio.writerow([time.strftime("%d/%m/%Y", t), time.strftime("%H:%M", t)] + [numero(valori.get(c["k"], 0)) for c in vista]
+                            + [numero(su), numero(giu)] + ([numero(su * prezzo, 4)] if prezzo else [])
+                            + ([numero(giu * prezzo_fv, 4)] if prezzo_fv else []))
+        return "\ufeff" + uscita.getvalue()
     solare = any(c["fv"] for c in canali)
     foglio.writerow(["Data", "Ora"] + [nel_foglio(c["nome"]) + " (kWh)" for c in canali] + ["Totale (kWh)"] + (["Costo (€)"] if prezzo else [])
                     + (["Fotovoltaico (kWh)"] + (["Valore fotovoltaico (€)"] if prezzo_fv else []) if solare else []))
@@ -3432,14 +3505,21 @@ def manda_consumi(periodo, indietro):
         return f"{nome}: " + f"{kwh:.2f} kWh".replace(".", ",") + (f" ({kwh * costa:.2f} €)".replace(".", ",") if costa else "")
 
     righe, usati, fatti = [f"Energia: {g['titolo']}", ""], 0, None
-    for c, serie in zip(canali, g["serie"]):
+    con_rete = any(c["tipo"] in RETE for c in canali)
+    if con_rete:
+        for c, serie in zip(vista_energia(canali), g["serie"]):
+            righe.append(scritta(c["nome"], sum(serie), None))
+        righe += ["", scritta(nome_rete(canali) + ", prelevati dalla rete", sum(g["prel"]), prezzo),
+                  scritta(nome_rete(canali) + ", immessi in rete", sum(g["imm"]), prezzo_fv)]
+    for c, serie in [] if con_rete else zip(canali, g["serie"]):
         kwh = sum(serie)
         if c["fv"]:
             fatti = (fatti or 0) + kwh
         else:
             usati += kwh
         righe.append(scritta(c["nome"] + (" (fotovoltaico)" if c["fv"] else ""), kwh, prezzo_fv if c["fv"] else prezzo))
-    righe += ["", scritta("Totale consumato", usati, prezzo)]
+    if not con_rete:
+        righe += ["", scritta("Totale consumato", usati, prezzo)]
     if fatti is not None:
         righe.append(scritta("Prodotto dal fotovoltaico", fatti, prezzo_fv))
     righe += ["", "In allegato il dettaglio ora per ora."]
@@ -3542,6 +3622,32 @@ def stato_shelly(ip, gen):
     return uscite, pinze
 
 
+def nomi_sullo_shelly(ip, gen, pinze):
+    """I nomi scritti sui canali dentro lo Shelly: {canale: nome}. None se non risponde."""
+    try:
+        if gen >= 2:
+            trovati = {p["canale"]: chiama_shelly(ip, f"/rpc/EM1.GetConfig?id={p['canale']}").get("name")
+                       for p in pinze if p["tipo"] == "em1"}
+        else:
+            trovati = {n: e.get("name") for n, e in enumerate(chiama_shelly(ip, "/settings").get("emeters") or [])}
+    except (OSError, ValueError, AttributeError):
+        return None
+    return {n: " ".join(v.split())[:30] for n, v in trovati.items() if isinstance(v, str) and v.strip()}
+
+
+def salva_nomi_shelly(ident, trovati):
+    if trovati is None:
+        return
+    with energia_blocco:
+        dati = leggi_json(FILE_ENERGIA, {})
+        vecchi = dati.get("da_shelly", {})
+        nuovi = {k: v for k, v in vecchi.items() if not k.startswith(ident + ":")}
+        nuovi.update({f"{ident}:{n}": v for n, v in trovati.items()})
+        if nuovi != vecchi:
+            dati["da_shelly"] = nuovi
+            FILE_ENERGIA.write_text(json.dumps(dati, indent=2), encoding="utf-8")
+
+
 class Shelly(threading.Thread):
     """Fa per gli Shelly quello che Connessione fa per i Tuya: legge lo stato e manda i comandi."""
 
@@ -3550,6 +3656,7 @@ class Shelly(threading.Thread):
         self.principale = {"id": "shelly"}
         self.comandi = queue.Queue()
         self.cercato = 0
+        self.nomi_letti = {}
 
     def aggiorna(self, ident, riga):
         try:
@@ -3565,6 +3672,9 @@ class Shelly(threading.Thread):
                     if isinstance(valore, (int, float)):
                         dps[dp] = round(valore * per)
         if pinze:
+            if time.time() - self.nomi_letti.get(ident, 0) > 60:
+                self.nomi_letti[ident] = time.time()
+                salva_nomi_shelly(ident, nomi_sullo_shelly(riga["shelly"]["ip"], riga["shelly"]["gen"], pinze))
             try:
                 registra_contatori(ident, pinze)
             except sqlite3.Error as e:
@@ -4630,12 +4740,14 @@ def scheda(d, genitori, rete):
         pinze = sorted((k[1], v) for k, v in list(adesso_energia.items()) if k[0] == d["id"])
         if pinze:
             conf = leggi_json(FILE_ENERGIA, {})
-            nomi, tipi = conf.get("nomi", {}), conf.get("tipi", {})
+            nomi, tipi, sullo = conf.get("nomi", {}), conf.get("tipi", {}), conf.get("da_shelly", {})
             righe = []
             for n, v in pinze:
                 k = f"{d['id']}:{n}"
                 fv, watt = tipi.get(k) == "fv", v["watt"]
-                righe.append(("☀ " if fv else "") + f"{(nomi.get(k) or f'Canale {n + 1}').replace(':', ' ')}: "
+                if tipi.get(k) == "rete_inv" and watt is not None:
+                    watt = -watt
+                righe.append(("☀ " if fv else "⇄ " if tipi.get(k) in RETE else "") + f"{(nomi.get(k) or sullo.get(k) or f'Canale {n + 1}').replace(':', ' ')}: "
                              + ("—" if watt is None else f"{round(abs(watt) if fv else watt, 1)} W"))
             misure = righe + [m for m in misure if not m.startswith("Potenza:")]
     if e_gateway(d, genitori, rete):
@@ -6878,15 +6990,45 @@ class Posta(BaseModel):
 def api_energia(periodo: str = "giorno", indietro: int = 0):
     canali, ora = canali_energia(), time.time()
     totali = {p: totali_energia(p) for p in ("giorno", "settimana", "mese", "anno")}
-    elenco = []
-    for c in canali:
-        vivo = adesso_energia.get(c["chiave"]) or {}
-        muto_adesso = ora - vivo.get("ora", 0) > 30
-        elenco.append({"k": c["k"], "s": c["chiave"][0], "nome": c["nome"], "fv": c["fv"], "watt": None if muto_adesso else vivo.get("watt"),
-                       "volt": None if muto_adesso else vivo.get("volt"), "muto": muto_adesso,
-                       "totali": {p: round(t.get(c["fonte"], 0), 3) for p, t in totali.items()}})
+    rete = [c for c in canali if c["tipo"] in RETE]
+
+    def vivo(c):
+        v = adesso_energia.get(c["chiave"]) or {}
+        muto_adesso = ora - v.get("ora", 0) > 30
+        return (None if muto_adesso else v.get("watt")), (None if muto_adesso else v.get("volt")), muto_adesso
+
+    vista, conti, scambio = vista_energia(canali), {}, None
+    if rete:
+        conti = {p: bilancio(canali, lambda k, t=t: t.get(k, 0)) for p, t in totali.items()}
+        letti = [vivo(c) for c in rete]
+        w = None if any(x[0] is None for x in letti) else sum(-x[0] if c["tipo"] == "rete_inv" else x[0] for c, x in zip(rete, letti))
+        scambio = {"k": rete[0]["k"], "s": rete[0]["chiave"][0], "nome": nome_rete(canali), "watt": w, "volt": letti[0][1],
+                   "muto": any(x[2] for x in letti),
+                   "totali": {p: {"prel": round(c[0], 3), "imm": round(c[1], 3)} for p, c in conti.items()}}
+    elenco, fotovoltaico, fv_muto = [], 0, False
+    for c in vista:
+        if c["tipo"] == "casa":
+            voce = {"k": c["k"], "s": c["chiave"][0], "nome": c["nome"], "fv": False, "calcolata": True, "volt": None}
+        else:
+            watt, volt, muto_adesso = vivo(c)
+            if rete and c["fv"]:            # qui il segno conta: l'inverter puo anche assorbire (ricarica dalla rete)
+                if watt is not None:
+                    watt = -watt if c["fonte"][1] >= RESO else watt
+                    watt = 0 if -15 < watt < 0 else watt
+                    fotovoltaico += watt
+                else:
+                    fv_muto = True
+            voce = {"k": c["k"], "s": c["chiave"][0], "nome": c["nome"], "fv": c["fv"], "watt": watt, "volt": volt, "muto": muto_adesso}
+            if rete and c["tipo"] == "consumo":
+                voce["parte"] = True        # sta gia dentro la casa: non si somma
+        voce["totali"] = {p: round(conti[p][2].get(c["k"], 0) if rete else t.get(c["fonte"], 0), 3) for p, t in totali.items()}
+        elenco.append(voce)
+    if rete:
+        buono = scambio["watt"] is not None and not fv_muto
+        elenco[0].update(watt=max(0, scambio["watt"] + fotovoltaico) if buono else None, muto=not buono)
     prezzo, prezzo_fv = prezzi_energia()
-    return {"canali": elenco, "grafico": grafico_energia(periodo, indietro, canali), "prezzo": prezzo, "prezzo_fv": prezzo_fv,
+    return {"canali": elenco, "rete": scambio, "pinze": [{"k": c["k"], "nome": c["nome"], "tipo": c["tipo"], "partenza": c["partenza"]} for c in canali],
+            "grafico": grafico_energia(periodo, indietro, canali), "prezzo": prezzo, "prezzo_fv": prezzo_fv,
             "shelly": bool(righe_shelly()), "email": bool(leggi_json(FILE_EMAIL, {}).get("server")),
             "recupero": {k: energia_stato[k] for k in ("in_corso", "messaggio", "errore")}}
 
@@ -6897,17 +7039,17 @@ def api_tipo_pinza(t: TipoPinza, x_casa: str = Header(default="")):
     canale = next((c for c in canali_energia() if c["k"] == t.k), None)
     if not canale:
         raise HTTPException(404, "questa pinza non c'è più")
-    if t.tipo not in ("consumo", "fv"):
+    if t.tipo not in ("consumo", "fv") + RETE:
         raise HTTPException(400, "scelta non valida")
     with energia_blocco:
         dati = leggi_json(FILE_ENERGIA, {})
         tipi = dati.setdefault("tipi", {})
-        if t.tipo == "fv":
-            tipi[t.k] = "fv"
+        if t.tipo != "consumo":
+            tipi[t.k] = t.tipo
         else:
             tipi.pop(t.k, None)
         FILE_ENERGIA.write_text(json.dumps(dati, indent=2), encoding="utf-8")
-    if t.tipo == "fv":          # riprende dallo Shelly anche quello che e passato nell'altro verso
+    if t.tipo != "consumo":     # riprende dallo Shelly anche quello che e passato nell'altro verso
         recupera_storico([canale["chiave"][0]])
     return {"ok": True}
 
@@ -6915,13 +7057,15 @@ def api_tipo_pinza(t: TipoPinza, x_casa: str = Header(default="")):
 @app.post("/api/energia/nome")
 def api_nome_pinza(n: NomePinza, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
-    if n.k not in {c["k"] for c in canali_energia()}:
+    canali = canali_energia()
+    if n.k not in {c["k"] for c in canali} | {c["k"] for c in vista_energia(canali)}:
         raise HTTPException(404, "questa pinza non c'è più")
     with energia_blocco:
         dati = leggi_json(FILE_ENERGIA, {})
         nomi = dati.setdefault("nomi", {})
         nome = " ".join(n.nome.split())[:30]
-        if nome:
+        # il nome uguale a quello di partenza non si salva: cosi, se lo cambi sullo Shelly, lo segue
+        if nome and nome != next((c["partenza"] for c in canali if c["k"] == n.k), "Casa" if n.k == "casa" else None):
             nomi[n.k] = nome
         else:
             nomi.pop(n.k, None)
@@ -11858,7 +12002,8 @@ PAGINA = """<!doctype html>
  #en-grafico svg{display:block;margin-top:6px} .en-stili .btn{padding-left:4px!important;padding-right:4px!important;min-width:0}
 @media (max-width:360px){.en-riepilogo{font-size:12px!important} .en-quadro{column-gap:6px!important}}
  .en-conti{container-type:inline-size;margin-bottom:12px} .en-due{display:flex;gap:6px} .en-due>.en-num{flex:1 1 0;min-width:0}
- .en-num{border:2px solid;border-radius:12px;padding:6px clamp(5px,1.6cqw,12px);background:color-mix(in srgb,currentColor 9%,transparent)}
+ @container (max-width:520px){.en-due:has(>:nth-child(4)){flex-wrap:wrap}.en-due:has(>:nth-child(4))>.en-num{flex:1 1 40%}}
+.en-num{border:2px solid;border-radius:12px;padding:6px clamp(5px,1.6cqw,12px);background:color-mix(in srgb,currentColor 9%,transparent)}
  .en-num.cons{color:var(--rosso)} .en-num.prod{color:var(--verde)}
  .en-num b{display:block;font-size:clamp(11px,3.7cqw,13px);white-space:nowrap} .en-num strong{display:block;font-size:clamp(15px,5.2cqw,26px);line-height:1.3} .en-num strong small{font-size:.65em} .en-num span{display:block;font-weight:700;color:var(--testo);font-size:clamp(11px,3.6cqw,14px)}
  .en-stili .btn{flex:1}
@@ -11931,6 +12076,45 @@ PAGINA = """<!doctype html>
 .sc-flusso .casa .fl-nome{fill:#ff8c9c}
 .sc-flusso .rete .fl-nome{fill:#45d995}
 .sc-flusso .rete.preleva .fl-nome{fill:#ff8c9c}
+.sc-flusso .fl-titolo{font-size:31px;font-weight:800;fill:#ffd27a} .sc-flusso .casa .fl-titolo{fill:#ff9dab}
+.sc-flusso .rete .fl-titolo{fill:#5ee6ab} .sc-flusso .rete.preleva .fl-titolo{fill:#ff9dab}
+.sc-riparto{display:flex;flex-direction:column;gap:7px;width:100%;box-sizing:border-box;text-align:left;text-transform:none;letter-spacing:0;line-height:1.25;--rp-sole:#f6b53d;--rp-rete:#ff7184;--rp-via:#45d995}
+.sc-riparto .rp-testa{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:17px;font-weight:800}
+.sc-riparto .rp-testa strong{font-size:28px;font-weight:800;white-space:nowrap}
+.sc-riparto .rp-barra{display:flex;height:16px;border-radius:8px;overflow:hidden;background:rgba(128,128,128,.28)}
+.sc-riparto .rp-barra i{display:block;height:100%;transition:width .9s ease}
+.sc-riparto .rp-barra i.sole{background:var(--rp-sole)}
+.sc-riparto .rp-barra i.rete{background:var(--rp-rete)}
+.sc-riparto .rp-barra i.via{background:var(--rp-via)}
+.sc-riparto .rp-voci{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:16px}
+.sc-riparto .rp-voci span::before{content:"";display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:7px;background:var(--rp-sole)}
+.sc-riparto .rp-voci span.rete::before{background:var(--rp-rete)}
+.sc-riparto .rp-voci span.via::before{background:var(--rp-via)}
+.sc-riparto .rp-voci b{font-size:19px;font-weight:800;white-space:nowrap}
+.sc-riparto .rp-voci em{font-style:normal;font-weight:700;opacity:.85}
+.sc-flusso .sc-riparto{margin:0 auto;width:auto;align-self:stretch;padding:0 20px}
+.sc-flusso .fl-pillola rect{fill:#0f1628;stroke:#ffc857;stroke-width:3}
+.sc-flusso .fl-pillola.via rect{stroke:#45d995}
+.sc-flusso .fl-pillola.rete rect{stroke:#ff7184}
+.sc-flusso .fl-pillola text{fill:#fff;font-size:28px;font-weight:800}
+.sc-flusso.stretto .sc-riparto{padding:0 10px}
+.sc-serbatoi .sc-riparto{--rp-sole:#047857;--rp-rete:#b91c5c;--rp-via:#0891b2;padding:0 4px}
+.sc-serbatoi .sc-riparto .rp-testa strong{font-size:24px}
+.sc-serbatoi .sc-riparto .rp-voci{flex-direction:column}
+.sc-serbatoi.largo .sb-bolla{width:190px;height:190px}
+.sc-serbatoi.largo .sb-mezzo{gap:10px}
+.sc-contatore .ct-quadro .sc-riparto{--rp-sole:#1f7a4d;--rp-rete:#b4233c;--rp-via:#a9741a;padding:0 8px}
+.sc-contatore.largo .ct-quadro svg{width:86%;align-self:center}
+.sc-led .sc-riparto{--rp-sole:#3dff9a;--rp-rete:#38e0ff;--rp-via:#ffd166}
+.sc-led .sc-riparto .rp-testa{display:none}
+.sc-porcellana .sc-riparto{--rp-sole:#059669;--rp-rete:#e8590c;--rp-via:#0e7490;color:#4b5563;border-radius:24px;padding:12px 18px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff}
+.sc-porcellana .sc-riparto .rp-testa strong{color:#1f2937}
+#pinze>.sc-riparto{--rp-sole:var(--verde);--rp-rete:#378add;--rp-via:#f0a62b;grid-column:1/-1;flex:1 1 100%;background:var(--card);border:1px solid var(--bordo-card);border-radius:12px;padding:14px 16px}
+:where([data-tocco][data-tema="scuro"]) #pinze>.sc-riparto{background:var(--lastra);border:1px solid rgba(150,175,235,.12);box-shadow:var(--rilievo);border-radius:22px}
+.sc .sc-rete{font-size:15px;font-weight:700;text-align:center;opacity:.85} .sc.stretto .sc-rete{font-size:13px}
+.sc-contatore .ct-diff.rete{flex-wrap:wrap}
+.sc-contatore .ct-diff.rete strong{font-size:22px;margin-left:auto}
+.sc-flusso.largo .fl-quadro svg{flex:1 1 0;min-height:0;height:0}
 .sc-flusso .fl-lato{display:flex;flex-direction:column;gap:8px;min-width:0}
 .sc-flusso.largo .fl-lato{flex:1}
 .sc-flusso .sc-periodi{background:#101829;border-radius:18px;padding:5px}
@@ -12082,7 +12266,7 @@ PAGINA = """<!doctype html>
 .sc-led .ld-num strong{font-size:88px;line-height:1;white-space:nowrap}
 .sc-led .ld-num span{font-size:28px;margin-left:6px}
 .sc-led.stretto .ld-num small{font-size:13px}
-.sc-led.stretto .ld-num strong{font-size:40px}
+.sc-led.stretto .ld-num strong{font-size:36px}
 .sc-led.stretto .ld-num span{font-size:16px;margin-left:3px}
 .sc-led .ld-num.prod small{color:#3dff9a}
 .sc-led .ld-num.prod strong{text-shadow:0 0 30px rgba(61,255,154,.7)}
@@ -12143,6 +12327,12 @@ PAGINA = """<!doctype html>
 .sc-porcellana .pc-box span{font-size:14px}
 .sc-porcellana.stretto .pc-box{padding:10px}
 .sc-porcellana.stretto .pc-box strong{font-size:24px}
+.sc-porcellana.stretto .pc-boxes{flex-wrap:wrap}
+.sc-porcellana.stretto .pc-box{flex:1 1 40%}
+.sc-porcellana.stretto .pc-box.diff{flex-basis:100%}
+.sc-porcellana.stretto .pc-destra{padding:14px 10px}
+.sc-porcellana.stretto .sc-periodi{gap:6px}
+.sc-porcellana.stretto .sc-periodi .sc-b{font-size:14px;padding:0 2px}
 .sc-porcellana .pc-box.prod small{color:#047857}
 .sc-porcellana .pc-box.cons small{color:#b23f07}
 .sc-porcellana .pc-box.diff strong{color:#047857}
@@ -12163,7 +12353,8 @@ PAGINA = """<!doctype html>
 #en-nomi{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:10px 0}
 .en-nome-pinza{display:flex;align-items:center;gap:8px;border:1px solid var(--bordo-card);background:var(--card);border-radius:12px;padding:6px 8px 6px 12px;font-size:14px}
 .en-nome-pinza i{width:10px;height:10px;border-radius:50%;background:var(--rosso)}
-.en-nome-pinza.fv i{background:var(--verde)}
+.en-nome-pinza.fv i{background:var(--verde)} .en-nome-pinza.rete i{background:#378add}
+.en-pinza.rete{border-left:6px solid #378add} .en-tab.scambio,.en-tab.scambio.senza{grid-template-columns:minmax(0,1fr) auto auto}
 html[data-tocco] #en-nomi.solo-nomi{display:none}
 html[data-tocco] .en-nome-pinza{padding:8px 14px}
 html[data-tocco] #en-scena{border-radius:20px}
@@ -12270,6 +12461,8 @@ html:not([data-tocco]) .sc-led.largo{padding:10px 16px}
  .scelta.ok small{color:var(--verde)} .scelta.no small{color:var(--rosso)}
  #chiudi{margin-top:16px}
  .modulo{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+ #en-tipi{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:12px}
+ @media (max-width:520px){#en-tipi{grid-template-columns:minmax(0,1fr)}}
  .modulo label{display:block;font-size:calc(11px + var(--piu,0px));font-weight:800;color:var(--muto2);text-transform:uppercase}
  .sole-oggi{font-weight:800;font-size:17px} #sole [hidden]{display:none!important}
 .modulo input,.modulo select{display:block;width:100%;margin-top:6px;background:var(--campo);color:var(--testo);border:1px solid var(--bordo-btn);border-radius:7px;padding:10px;font:inherit}
@@ -17332,37 +17525,75 @@ const nK = v => v.toLocaleString("it-IT",{maximumFractionDigits: v<10?2:v<1000?1
 const euroDi = (kwh, prezzo) => prezzo ? inEuro(kwh*prezzo) : "";
 
 // tutto quello che le grafiche mostrano, ricavato una volta sola dai dati di Raptor Hub
+const PARI = 30;      // sotto questi watt con la rete si e in pari: gli inverter oscillano sempre un poco
+const corto = (t, n) => t.length>n ? t.slice(0,n-1).trim()+"…" : t;
+// il nome dato alla pinza; se e ancora quello di partenza vale quello generico
+const nomeDi = (voci, generico) => voci.length===1 && voci[0].nome && !voci[0].nome.startsWith("Canale ") ? voci[0].nome : generico;
 function modelloEnergia(j, vista){
-  const d = dueSerie(j), usa = j.canali.some(c=>!c.fv), fv = d.fv;
+  const d = dueSerie(j), voci = j.canali.filter(c=>!c.parte), usa = voci.some(c=>!c.fv), fv = d.fv, rete = j.rete || null;
   const watt = f => {
-    const v = j.canali.filter(c=>!!c.fv===f && !c.muto && c.watt!==null && c.watt!==undefined);
-    return v.length ? somma(v.map(c=>f ? Math.abs(c.watt) : c.watt)) : null;
+    const v = voci.filter(c=>!!c.fv===f && !c.muto && c.watt!==null && c.watt!==undefined);
+    return v.length ? somma(v.map(c=>f && !rete ? Math.abs(c.watt) : c.watt)) : null;
   };
   const wc = usa ? watt(false) : null, wp = fv ? watt(true) : null;
   const netto = usa && fv && wc!==null && wp!==null ? wp-wc : null;
   const kc = somma(d.cons), kp = somma(d.prod), per = vista.periodo, adesso = new Date();
+  const prel = rete ? somma(j.grafico.prel) : null, imm = rete ? somma(j.grafico.imm) : null;
   const quando = vista.indietro ? "nel periodo" : {giorno:"oggi", settimana:"questa settimana", mese:"questo mese", anno:"quest’anno"}[per];
   const ora = vista.indietro ? null : per==="giorno" ? adesso.getHours() : per==="settimana" ? (adesso.getDay()+6)%7
     : per==="mese" ? adesso.getDate()-1 : adesso.getMonth();
   const totali = {};
-  for(const [k] of PERIODI) totali[k] = {c: somma(j.canali.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(j.canali.filter(x=>x.fv).map(x=>x.totali[k]))};
-  return {usa, fv, wc, wp, netto, kc, kp, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
-    colonne: gruppi(j, d, "sopra"), prezzo: j.prezzo, prezzo_fv: j.prezzo_fv,
-    euro: fv && usa && j.prezzo && j.prezzo_fv ? kp*j.prezzo_fv-kc*j.prezzo : null};
+  for(const [k] of PERIODI) totali[k] = {c: somma(voci.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(voci.filter(x=>x.fv).map(x=>x.totali[k]))};
+  // con la pinza sul contatore gli euro contano su quello che passa dalla rete, non su tutta la casa
+  return {usa, fv, rete, wc, wp, netto, kc, kp, prel, imm, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
+    nSole: nomeDi(voci.filter(c=>c.fv), "Fotovoltaico"), nCasa: nomeDi(voci.filter(c=>!c.fv), "Casa"), nRete: rete ? nomeDi([rete], "Rete") : "Rete",
+    verso: netto===null ? null : netto>=PARI ? "immette" : netto<=-PARI ? "preleva" : "pari",
+    colonne: gruppi(j, d, "sopra"), prezzo: rete ? null : j.prezzo, prezzo_fv: rete ? null : j.prezzo_fv,
+    euroProd: rete ? euroDi(imm, j.prezzo_fv) : euroDi(kp, j.prezzo_fv), euroCons: rete ? euroDi(prel, j.prezzo) : euroDi(kc, j.prezzo),
+    euro: rete ? (j.prezzo && j.prezzo_fv ? imm*j.prezzo_fv-prel*j.prezzo : null)
+      : fv && usa && j.prezzo && j.prezzo_fv ? kp*j.prezzo_fv-kc*j.prezzo : null};
 }
 function fraseAdesso(m){
-  if(m.usa && m.wc===null) return "La pinza dei consumi non risponde";
-  if(m.usa && m.wc<0) return "Consumo negativo: controlla il verso della pinza";
-  if(!m.fv) return "La casa sta consumando "+nW(m.wc)+" W";
-  if(!m.usa) return "Il fotovoltaico produce "+nW(m.wp)+" W";
+  if(m.usa && m.wc===null) return m.rete ? "Una delle pinze non risponde" : "La pinza dei consumi non risponde";
+  if(m.usa && m.wc<0) return "Consumo negativo: se la pinza è sul contatore, sceglilo in «Prezzi e canali»";
+  if(!m.fv) return m.rete && m.wc===0 ? "La casa non consuma" : "La casa sta consumando "+nW(m.wc)+" W";
+  if(!m.usa) return m.nSole+": "+nW(m.wp)+" W adesso";
   if(m.netto===null) return "La pinza del fotovoltaico non risponde";
-  if(m.netto>=0) return m.wp<5 ? "In questo momento la casa non consuma" : "Il sole copre tutta la casa e avanzano "+nW(m.netto)+" W";
-  if(m.wp>20) return "Il sole copre il "+Math.round(m.wp/m.wc*100)+"% della casa, il resto arriva dalla rete";
+  if(m.wp<5 && m.wc<PARI) return "In questo momento la casa non consuma";
+  if(m.verso==="pari" && m.wp>PARI) return m.nSole+" copre la casa: dalla rete non passa quasi niente";
+  if(m.netto>=0) return m.nSole+" copre la casa e avanzano "+nW(m.netto)+" W, che vanno in rete";
+  if(m.wp>20) return m.nSole+" copre il "+Math.round(m.wp/m.wc*100)+"% della casa, il resto arriva dalla rete";
   return "La casa prende "+nW(m.wc)+" W dalla rete";
 }
 // quando qualcosa non va la frase cambia colore
 const daGuardare = m => (m.usa && (m.wc===null || m.wc<0)) || (m.fv && m.wp===null);
 const euroDiff = m => m.euro===null ? "" : (m.euro>=0?"+":"−")+inEuro(Math.abs(m.euro));
+
+// adesso: quanto usa la casa, quanto viene dal fotovoltaico, quanto dalla rete e quanto ci va
+function parti(m){
+  if(!m.usa || !m.fv || m.wc===null || m.wp===null || m.wc<0) return null;
+  const sole = Math.max(0, Math.min(m.wp, m.wc));
+  return {sole, rete: Math.max(0, m.wc-sole), via: Math.max(0, m.wp-m.wc)};
+}
+function riparto(){
+  const box = el("div","","sc-riparto"), testa = el("div","","rp-testa"), chi = el("span"), quanto = el("strong"), barra = el("div","","rp-barra"), voci = el("div","","rp-voci");
+  const pezzo = classe => {const i = el("i","",classe), s = el("span","",classe), n = el("b"), da = el("em"); metti(s, n, da); barra.append(i); voci.append(s); return {i, s, n, da}};
+  const sole = pezzo("sole"), rete = pezzo("rete"), via = pezzo("via");
+  metti(testa, chi, quanto); metti(box, testa, barra, voci);
+  return {box, aggiorna(m){
+    const p = parti(m); vedi(box, !!p); if(!p) return false;
+    scritto(chi, m.nCasa+" adesso"); scritto(quanto, nW(m.wc)+" W");
+    const immette = p.via>=PARI, tutto = Math.max(1, p.sole+p.rete+(immette?p.via:0));
+    const metti1 = (q, w, testo, si) => {
+      vedi(q.s, si); scritto(q.n, nW(w)+" W"); scritto(q.da, " "+testo);
+      q.i.style.width = (si ? w/tutto*100 : 0).toFixed(1)+"%";
+    };
+    metti1(sole, p.sole, "da "+corto(m.nSole,18), true);
+    metti1(rete, p.rete, m.rete ? "da "+corto(m.nRete,18) : "dalla rete", !immette);
+    metti1(via, p.via, "vanno in rete", immette);
+    return true;
+  }};
+}
 
 // i tasti del periodo e le frecce, uguali per tutte le grafiche
 function controlliEnergia(finta){
@@ -17393,8 +17624,9 @@ function colonneEnergia(tipo, W, H){
   let impronta = "", scelta = null, ultimo = null;
   const racconta = () => {
     const m = ultimo, g = scelta===null ? null : m.colonne[scelta];
-    scritto(det, !g ? "Tocca una colonna per i numeri." : g.lungo+": "+[m.usa ? "consumati "+conCosto(g.cons,m.prezzo) : "",
-      m.fv ? "prodotti "+conCosto(g.prod,m.prezzo_fv) : ""].filter(Boolean).join(", "));
+    scritto(det, !g ? "Tocca una colonna per i numeri." : g.lungo+": "+(m.rete
+      ? [m.nCasa+" "+inKwh(g.cons), m.fv ? m.nSole+" "+inKwh(g.prod) : "", "prelevati "+inKwh(g.prel), "immessi "+inKwh(g.imm)]
+      : [m.usa ? "consumati "+conCosto(g.cons,m.prezzo) : "", m.fv ? "prodotti "+conCosto(g.prod,m.prezzo_fv) : ""]).filter(Boolean).join(", "));
   };
   return {box, det, aggiorna(m){
     ultimo = m;
@@ -17444,7 +17676,7 @@ const passoPassi = {giorno:"Ora per ora", settimana:"Giorno per giorno", mese:"G
 function scenaFlusso(largo, finta){
   const radice = el("div","","sc sc-flusso "+(largo?"largo":"stretto")), n = "fl"+(++nScena), ctl = controlliEnergia(finta);
   const quadro = el("div","","fl-quadro"), frase = el("div","","fl-frase");
-  const svg = sv("svg",{viewBox:"0 0 848 530", width:"100%", role:"img", "aria-label":"Come si muove l'energia adesso"}), defs = sv("defs");
+  const svg = sv("svg",{viewBox:"0 0 848 572", width:"100%", role:"img", "aria-label":"Come si muove l'energia adesso"}), defs = sv("defs");
   const alone = (nome, colore, forza) => {
     const g = sv("radialGradient",{id:n+nome});
     metti(g, sv("stop",{offset:0, "stop-color":colore, "stop-opacity":forza}), sv("stop",{offset:1, "stop-color":colore, "stop-opacity":0}));
@@ -17465,11 +17697,18 @@ function scenaFlusso(largo, finta){
     const alon = sv("circle",{cx:x, cy:y, r:158, fill:"url(#"+n+sfumatura+")", class:"fl-alone"});
     metti(g, alon, sv("circle",{cx:x, cy:y, r:104, class:"fl-cerchio"}), sv("path",{d:icona, class:"fl-icona"}));
     if(classe==="sole") g.append(sv("circle",{cx:424, cy:88, r:11, class:"fl-icona"}));
-    metti(g, valore, nome); svg.append(g);
-    return {g, valore, nome, alon};
+    const titolo = sv("text",{x, y:y+142, "text-anchor":"middle", class:"fl-titolo"});
+    metti(g, valore, nome, titolo); svg.append(g);
+    return {g, valore, nome, titolo, alon};
   };
   const sole = nodo("sole",424,130,"s",icone.sole), casa = nodo("casa",176,420,"c",icone.casa), rete = nodo("rete",672,420,"r",icone.rete);
-  metti(quadro, svg, frase);
+  const pillola = (x, y, classe) => {
+    const g = sv("g",{class:"fl-pillola "+classe}), t = sv("text",{x, y:y+10, "text-anchor":"middle"});
+    metti(g, sv("rect",{x:x-70, y:y-23, width:140, height:46, rx:23}), t); svg.append(g);
+    return (w, si) => {vedi(g, si && w>=PARI); scritto(t, nW(w)+" W")};
+  };
+  const q1 = pillola(212,244,"sole"), q2 = pillola(636,244,"via"), q3 = pillola(424,424,"rete"), rip = riparto();
+  metti(quadro, svg, frase, rip.box);
   const lato = el("div","","fl-lato");
   const carta = classe => {const c = el("div","","fl-carta "+classe), t = el("small"), riga = el("div"), v = el("strong"), e = el("span"); metti(riga, v, e); metti(c, t, riga); return {c, t, v, e}};
   const prod = carta("prod"), cons = carta("cons"), diff = carta("diff");
@@ -17480,24 +17719,34 @@ function scenaFlusso(largo, finta){
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m); graf.aggiorna(m); scritto(titoloMini, passoPassi[m.periodo]);
     vedi(sole.g, m.fv); vedi(casa.g, m.usa);
-    const prelievo = m.fv ? (m.netto!==null && m.netto<0) : true;
-    scritto(sole.valore, nW(m.wp)); scritto(sole.nome, "W prodotti");
-    scritto(casa.valore, nW(m.wc)); scritto(casa.nome, "W in casa");
-    const inRete = m.fv && m.usa ? (m.netto===null ? null : Math.abs(m.netto)) : m.fv ? m.wp : m.wc;
-    scritto(rete.valore, nW(inRete)); scritto(rete.nome, prelievo && m.usa ? "W dalla rete" : "W in rete");
+    const doppio = m.fv && m.usa, prelievo = m.fv ? (m.netto!==null && m.netto<=-PARI) : true;
+    scritto(sole.valore, nW(m.wp)); scritto(sole.nome, m.wp<0 ? "W assorbiti" : "W prodotti"); scritto(sole.titolo, corto(m.nSole,20));
+    scritto(casa.valore, nW(m.wc)); scritto(casa.nome, "W consumati"); scritto(casa.titolo, corto(m.nCasa,18));
+    const inRete = doppio ? (m.netto===null ? null : Math.abs(m.netto)) : m.fv ? m.wp : m.wc;
+    scritto(rete.valore, nW(inRete));
+    scritto(rete.nome, doppio && m.verso==="pari" ? "W in pari" : prelievo && m.usa ? "W prelevati" : "W immessi");
+    scritto(rete.titolo, corto(m.nRete,18));
     rete.g.classList.toggle("preleva", prelievo && m.usa);
     rete.alon.setAttribute("fill","url(#"+n+(prelievo && m.usa ? "c" : "r")+")");
     const corre = (f, c_e, si) => {vedi(f, c_e); f.classList.toggle("fermo", !si)};
-    corre(sc, m.fv && m.usa, m.wp>5 && m.wc>5);
-    corre(sr, m.fv && (!m.usa || !prelievo), m.usa ? m.netto>5 : m.wp>5);
-    corre(rc, m.usa && prelievo, m.fv ? m.netto<-5 : m.wc>5);
+    corre(sc, doppio, m.wp>PARI && m.wc>PARI);
+    corre(sr, m.fv && (!m.usa || !prelievo), m.usa ? m.verso==="immette" : m.wp>PARI);
+    corre(rc, m.usa && prelievo, m.fv ? m.verso==="preleva" : m.wc>PARI);
     scritto(frase, fraseAdesso(m)); frase.classList.toggle("guarda", daGuardare(m));
-    svg.setAttribute("viewBox", m.fv ? "0 0 848 530" : "0 236 848 300");     // senza sole non resta un buco in alto
-    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, m.fv && m.usa);
-    scritto(prod.t, "Prodotti "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.e, euroDi(m.kp,m.prezzo_fv));
-    scritto(cons.t, "Consumati "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.e, euroDi(m.kc,m.prezzo));
-    scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.e, euroDiff(m));
-    diff.c.classList.toggle("meno", m.kp<m.kc);
+    const p = parti(m); vedi(frase, !rip.aggiorna(m));
+    q1(p ? p.sole : 0, !!p); q2(p ? p.via : 0, !!p); q3(p ? p.rete : 0, !!p);
+    svg.setAttribute("viewBox", m.fv ? "0 0 848 572" : "0 236 848 336");     // senza sole non resta un buco in alto
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, !!m.rete || doppio);
+    scritto(prod.t, m.nSole+" "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.e, m.rete ? "" : m.euroProd);
+    scritto(cons.t, m.nCasa+" "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.e, m.rete ? "" : m.euroCons);
+    if(m.rete){
+      scritto(diff.t, m.nRete+" "+m.quando+", prelevati"+(euroDiff(m) ? " (saldo "+euroDiff(m)+")" : "")); scritto(diff.v, nK(m.prel)+" kWh");
+      scritto(diff.e, "immessi "+nK(m.imm));
+      diff.c.classList.toggle("meno", m.prel>m.imm);
+    }else{
+      scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.e, euroDiff(m));
+      diff.c.classList.toggle("meno", m.kp<m.kc);
+    }
   }};
 }
 
@@ -17530,19 +17779,26 @@ function scenaSerbatoi(largo, finta){
   };
   const prod = serbatoio("prod"), cons = serbatoio("cons");
   const mezzo = el("div","","sb-mezzo"), bolla = el("div","","sb-bolla"), bv = el("strong"), frase = el("div","","sb-frase"), tabella = el("div","","sb-tab");
-  metti(bolla, el("small","Differenza"), bv, el("span","kWh"));
-  metti(mezzo, bolla, frase, tabella);
+  const bt = el("small"), rigaRete = el("div","","sc-rete");
+  metti(bolla, bt, bv, el("span","kWh"));
+  const rip = riparto();
+  metti(mezzo, rip.box, bolla, frase, rigaRete, tabella);
   metti(radice, testa, metti(el("div","","sb-corpo"), prod.c, mezzo, cons.c));
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m);
     const piu = Math.max(0.001, m.kp, m.kc);
     vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(bolla, m.fv && m.usa); radice.classList.toggle("uno", !(m.fv && m.usa));
-    prod.metti("Prodotti", m.wp, m.kp, euroDi(m.kp,m.prezzo_fv), m.kp/piu);
-    cons.metti("Consumati", m.wc, m.kc, euroDi(m.kc,m.prezzo), m.kc/piu);
-    scritto(bv, conSegno(m.kp-m.kc)); bolla.classList.toggle("meno", m.kp<m.kc);
-    scritto(frase, m.fv && m.usa ? (m.kp>=m.kc ? "Hai prodotto più del consumo" : "Hai consumato più del prodotto")+(euroDiff(m) ? ", "+euroDiff(m) : "") : fraseAdesso(m));
-    frase.classList.toggle("meno", m.fv && m.kp<m.kc); frase.classList.toggle("guarda", daGuardare(m));
-    const righe = [["kWh", m.fv ? "Prodotti" : null, m.usa ? "Consumati" : null]];
+    prod.metti(corto(m.nSole,16), m.wp, m.kp, m.rete ? "" : m.euroProd, m.kp/piu);
+    cons.metti(corto(m.nCasa,16), m.wc, m.kc, m.rete ? "" : m.euroCons, m.kc/piu);
+    const meno = m.rete ? m.prel>m.imm : m.kp<m.kc;
+    scritto(bt, m.rete ? corto(m.nRete,12)+", saldo" : "Differenza");
+    scritto(bv, conSegno(m.rete ? m.imm-m.prel : m.kp-m.kc)); bolla.classList.toggle("meno", meno);
+    scritto(frase, m.rete ? fraseAdesso(m) : m.fv && m.usa ? (m.kp>=m.kc ? "Hai prodotto più del consumo" : "Hai consumato più del prodotto")+(euroDiff(m) ? ", "+euroDiff(m) : "") : fraseAdesso(m));
+    frase.classList.toggle("meno", m.rete ? m.verso==="preleva" : m.fv && m.kp<m.kc); frase.classList.toggle("guarda", daGuardare(m));
+    vedi(frase, !rip.aggiorna(m));
+    vedi(rigaRete, !!m.rete);
+    if(m.rete) scritto(rigaRete, m.quando[0].toUpperCase()+m.quando.slice(1)+": prelevati "+nK(m.prel)+" kWh, immessi "+nK(m.imm)+" kWh"+(euroDiff(m) ? ", "+euroDiff(m) : ""));
+    const righe = [["kWh", m.fv ? corto(m.nSole,13) : null, m.usa ? corto(m.nCasa,13) : null]];
     for(const [k,nome] of PERIODI) if(k!=="giorno") righe.push([nome, m.fv ? nK(m.totali[k].p) : null, m.usa ? nK(m.totali[k].c) : null]);
     const impronta = JSON.stringify(righe);
     if(tabella.dataset.impronta!==impronta){
@@ -17567,8 +17823,9 @@ function scenaContatore(largo, finta){
   metti(svg, prelevi, cedi, lancetta, sv("circle",{cx:400, cy:380, r:26, class:"ct-perno"}), sv("circle",{cx:400, cy:380, r:9, class:"ct-perno2"}));
   const lettura = el("div","","ct-lettura"), grande = el("strong"), sotto = el("span"), disco = el("div","","ct-disco");
   disco.append(el("i"));
+  const rip = riparto();
   metti(lettura, grande, sotto);
-  metti(quadro, svg, lettura, disco);
+  metti(quadro, svg, lettura, rip.box, disco);
   const lato = el("div","","ct-lato");
   const rulli = classe => {
     const c = el("div","","ct-rulli "+classe), t = el("small"), giri = el("div","","ct-cifre"), soldi = el("span");
@@ -17582,8 +17839,8 @@ function scenaContatore(largo, finta){
       giri.setAttribute("aria-label", nK(kwh)+" chilowattora");
     }};
   };
-  const prod = rulli("prod"), cons = rulli("cons"), diff = el("div","","ct-diff"), dv = el("strong");
-  metti(diff, el("b","Differenza"), dv);
+  const prod = rulli("prod"), cons = rulli("cons"), diff = el("div","","ct-diff"), dv = el("strong"), dt = el("b");
+  metti(diff, dt, dv);
   metti(lato, ctl.periodi, ctl.giro, prod.c, cons.c, diff);
   metti(radice, quadro, lato);
   return {nodo:radice, aggiorna(m){
@@ -17598,12 +17855,16 @@ function scenaContatore(largo, finta){
     sinistra.classList.toggle("via", doppio); destra.classList.toggle("dai", doppio);
     vedi(prelevi, doppio); vedi(cedi, doppio);
     scritto(grande, valore===null ? "— W" : (doppio && valore>0 ? "+" : doppio && valore<0 ? "−" : "")+nW(Math.abs(valore))+" W");
-    scritto(sotto, doppio ? (valore===null ? fraseAdesso(m) : (valore>=0 ? "avanzano" : "arrivano dalla rete")+": sole "+nW(m.wp)+" W, casa "+nW(m.wc)+" W")
-      : m.fv ? "prodotti adesso" : "consumati adesso");
-    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff, doppio);
-    prod.metti("Prodotti "+m.quando+", kWh", m.kp, m.prezzo_fv ? "valgono "+euroDi(m.kp,m.prezzo_fv) : "");
-    cons.metti("Consumati "+m.quando+", kWh", m.kc, m.prezzo ? "costano "+euroDi(m.kc,m.prezzo) : "");
-    scritto(dv, conSegno(m.kp-m.kc)+" kWh"); diff.classList.toggle("meno", m.kp<m.kc);
+    const scambio = {immette:"immetti in rete", preleva:"prelevi dalla rete", pari:"quasi in pari"}[m.verso];
+    const diviso = rip.aggiorna(m);
+    scritto(sotto, doppio ? (valore===null ? fraseAdesso(m) : m.nRete+": "+scambio+(diviso ? "" : ". "+m.nSole+" "+nW(m.wp)+" W, "+m.nCasa+" "+nW(m.wc)+" W"))
+      : m.fv ? m.nSole+", adesso" : m.nCasa+", adesso");
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff, !!m.rete || doppio);
+    prod.metti(m.nSole+" "+m.quando+", kWh", m.kp, m.rete ? "" : m.euroProd ? "valgono "+m.euroProd : "");
+    cons.metti(m.nCasa+" "+m.quando+", kWh", m.kc, m.rete ? "" : m.euroCons ? "costano "+m.euroCons : "");
+    scritto(dt, m.rete ? m.nRete+" "+m.quando : "Differenza");
+    scritto(dv, m.rete ? "presi "+nK(m.prel)+", dati "+nK(m.imm)+" kWh" : conSegno(m.kp-m.kc)+" kWh");
+    diff.classList.toggle("rete", !!m.rete); diff.classList.toggle("meno", m.rete ? m.prel>m.imm : m.kp<m.kc);
   }};
 }
 
@@ -17613,22 +17874,31 @@ function scenaLed(largo, finta){
   const testa = metti(el("div","","ld-testa"), ctl.periodi, ctl.giro);
   const numero = classe => {const c = el("div","","ld-num "+classe), t = el("small"), v = el("strong"), u = el("span","W"); metti(c, t, metti(el("div"), v, u)); return {c, t, v}};
   const sole = numero("prod"), resto = numero("resto"), casa = numero("cons");
-  const graf = colonneEnergia("led", largo?1224:400, largo?290:250);
+  const graf = colonneEnergia("led", largo?1224:400, largo?220:250), rip = riparto();
   const casella = classe => {const c = el("div","","ld-box "+classe), t = el("small"), s = el("span"), v = el("strong"); metti(c, metti(el("div"), t, s), v); return {c, t, s, v}};
   const prod = casella("prod"), cons = casella("cons"), diff = casella("resto");
-  metti(radice, testa, metti(el("div","","ld-numeri"), sole.c, resto.c, casa.c), graf.box, graf.det, metti(el("div","","ld-boxes"), prod.c, cons.c, diff.c));
+  metti(radice, testa, metti(el("div","","ld-numeri"), sole.c, resto.c, casa.c), rip.box, graf.box, graf.det, metti(el("div","","ld-boxes"), prod.c, cons.c, diff.c));
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m); graf.aggiorna(m);
     vedi(sole.c, m.fv); vedi(casa.c, m.usa); vedi(resto.c, m.fv && m.usa);
-    scritto(sole.t, "Sole adesso"); scritto(sole.v, nW(m.wp));
-    scritto(casa.t, "Casa adesso"); scritto(casa.v, nW(m.wc));
-    scritto(resto.t, m.netto!==null && m.netto<0 ? "Dalla rete" : "Avanzano"); scritto(resto.v, nW(m.netto===null ? null : Math.abs(m.netto)));
-    resto.c.classList.toggle("meno", m.netto!==null && m.netto<0);
-    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, m.fv && m.usa);
-    scritto(prod.t, "Prodotti "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.s, euroDi(m.kp,m.prezzo_fv));
-    scritto(cons.t, "Consumati "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.s, euroDi(m.kc,m.prezzo));
-    scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.s, euroDiff(m));
-    diff.c.classList.toggle("meno", m.kp<m.kc);
+    rip.aggiorna(m);
+    scritto(sole.t, m.nSole+" adesso"); scritto(sole.v, nW(m.wp));
+    scritto(casa.t, m.nCasa+" adesso"); scritto(casa.v, nW(m.wc));
+    scritto(resto.t, m.rete ? m.nRete+(m.verso==="preleva" ? ": dalla rete" : m.verso==="immette" ? ": in rete" : ": in pari")
+      : m.netto!==null && m.netto<0 ? "Dalla rete" : "Avanzano");
+    scritto(resto.v, nW(m.netto===null ? null : Math.abs(m.netto)));
+    resto.c.classList.toggle("meno", m.netto!==null && m.netto<=(m.rete ? -PARI : -1));
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, !!m.rete || (m.fv && m.usa));
+    scritto(prod.t, m.nSole+" "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.s, m.rete ? "" : m.euroProd);
+    scritto(cons.t, m.nCasa+" "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.s, m.rete ? "" : m.euroCons);
+    if(m.rete){
+      scritto(diff.t, m.nRete+": presi"); scritto(diff.v, nK(m.prel)+" kWh");
+      scritto(diff.s, "dati "+nK(m.imm)+" kWh"+(euroDiff(m) ? ", "+euroDiff(m) : ""));
+      diff.c.classList.toggle("meno", m.prel>m.imm);
+    }else{
+      scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.s, euroDiff(m));
+      diff.c.classList.toggle("meno", m.kp<m.kc);
+    }
   }};
 }
 
@@ -17640,10 +17910,11 @@ function scenaPorcellana(largo, finta){
     const giro = sv("g",{transform:"rotate(135 142 142)"}), arco = sv("circle",{cx:142, cy:142, r:114, class:"pc-arco", "stroke-dasharray":"0 716"});
     metti(giro, sv("circle",{cx:142, cy:142, r:114, class:"pc-pista", "stroke-dasharray":"537 716"}), arco);
     const valore = sv("text",{x:142, y:148, "text-anchor":"middle", class:"pc-valore"});
-    metti(svg, giro, valore, sv("text",{x:142, y:176, "text-anchor":"middle", class:"pc-unita"}, "watt"), sv("text",{x:142, y:218, "text-anchor":"middle", class:"pc-nome"}, nome));
+    const chi = sv("text",{x:142, y:218, "text-anchor":"middle", class:"pc-nome"}, nome);
+    metti(svg, giro, valore, sv("text",{x:142, y:176, "text-anchor":"middle", class:"pc-unita"}, "watt"), chi);
     c.append(svg);
-    return {c, metti(w, tetto){
-      scritto(valore, nW(w));
+    return {c, metti(w, tetto, come){
+      scritto(valore, nW(w)); scritto(chi, corto(come,13));
       const q = w===null ? 0 : Math.max(0, Math.min(1, w/tetto));
       arco.style.strokeDasharray = (537*q).toFixed(1)+" 716"; arco.style.opacity = q>0.004 ? 1 : 0;
     }};
@@ -17653,8 +17924,9 @@ function scenaPorcellana(largo, finta){
   metti(resto, metti(el("div"), rt, rs), rv);
   const casella = classe => {const c = el("div","","pc-box "+classe), t = el("small"), v = el("strong"), s = el("span"); metti(c, t, v, s); return {c, t, v, s}};
   const prod = casella("prod"), cons = casella("cons"), diff = casella("diff");
-  const sinistra = metti(el("div","","pc-sinistra"), metti(el("div","","pc-quadranti"), sole.c, casa.c), resto, metti(el("div","","pc-boxes"), prod.c, cons.c, diff.c));
-  const graf = colonneEnergia("tonde", largo?536:360, largo?370:260), legenda = el("div","","pc-legenda"), lp = el("b","Sopra: prodotti","prod"), lc = el("b","","cons");
+  const rip = riparto();
+  const sinistra = metti(el("div","","pc-sinistra"), metti(el("div","","pc-quadranti"), sole.c, casa.c), rip.box, resto, metti(el("div","","pc-boxes"), prod.c, cons.c, diff.c));
+  const graf = colonneEnergia("tonde", largo?536:360, largo?370:200), legenda = el("div","","pc-legenda"), lp = el("b","Sopra: prodotti","prod"), lc = el("b","","cons");
   metti(legenda, lp, lc);
   const destra = metti(el("div","","pc-destra"), ctl.periodi, ctl.giro, legenda, graf.box, graf.det);
   metti(radice, sinistra, destra);
@@ -17662,19 +17934,25 @@ function scenaPorcellana(largo, finta){
     ctl.aggiorna(m); graf.aggiorna(m);
     vedi(sole.c, m.fv); vedi(casa.c, m.usa);
     const tetto = Math.max(3000, Math.ceil(Math.max(m.wp||0, m.wc||0)/1000)*1000);
-    sole.metti(m.wp, tetto); casa.metti(m.wc, tetto);
-    const doppio = m.fv && m.usa, meno = m.netto!==null && m.netto<0;
-    scritto(rt, !doppio ? "Adesso" : meno ? "Adesso prelevi" : "Adesso avanzano");
-    scritto(rs, !doppio ? (m.fv?"dal sole":"in casa") : meno ? "dalla rete" : "vanno in rete");
+    sole.metti(m.wp, tetto, m.nSole); casa.metti(m.wc, tetto, m.nCasa);
+    const doppio = m.fv && m.usa, meno = m.netto!==null && m.netto<=(m.rete ? -PARI : -1);
+    scritto(rt, !doppio ? "Adesso" : m.rete ? corto(m.nRete,16) : meno ? "Adesso prelevi" : "Adesso avanzano");
+    scritto(rs, !doppio ? (m.fv?"dal sole":"in casa") : m.rete ? (m.verso==="preleva" ? "dalla rete" : m.verso==="immette" ? "vanno in rete" : "quasi in pari")
+      : meno ? "dalla rete" : "vanno in rete");
     scritto(rv, doppio ? (m.netto===null ? "— W" : (meno?"−":"+")+nW(Math.abs(m.netto))+" W") : nW(m.fv?m.wp:m.wc)+" W");
     resto.classList.toggle("meno", meno || !m.fv);
-    vedi(resto, doppio); radice.classList.toggle("uno", !doppio);      // con un solo quadrante il numero c'e gia
-    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, doppio);
-    scritto(prod.t, "Prodotti"); scritto(prod.v, nK(m.kp)); scritto(prod.s, "kWh"+(m.prezzo_fv ? ", "+euroDi(m.kp,m.prezzo_fv) : ""));
-    scritto(cons.t, "Consumati"); scritto(cons.v, nK(m.kc)); scritto(cons.s, "kWh"+(m.prezzo ? ", "+euroDi(m.kc,m.prezzo) : ""));
-    scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)); scritto(diff.s, "kWh"+(euroDiff(m) ? ", "+euroDiff(m) : ""));
-    diff.c.classList.toggle("meno", m.kp<m.kc);
-    vedi(lp, m.fv); scritto(lc, m.fv ? "Sotto: consumati" : "Consumati");
+    vedi(resto, !rip.aggiorna(m) && doppio); radice.classList.toggle("uno", !doppio);      // con un solo quadrante il numero c'e gia
+    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, !!m.rete || doppio);
+    scritto(prod.t, corto(m.nSole,14)); scritto(prod.v, nK(m.kp)); scritto(prod.s, "kWh"+(!m.rete && m.euroProd ? ", "+m.euroProd : ""));
+    scritto(cons.t, corto(m.nCasa,14)); scritto(cons.v, nK(m.kc)); scritto(cons.s, "kWh"+(!m.rete && m.euroCons ? ", "+m.euroCons : ""));
+    if(m.rete){
+      scritto(diff.t, corto(m.nRete,14)+": presi"); scritto(diff.v, nK(m.prel)); scritto(diff.s, "kWh, dati "+nK(m.imm));
+      diff.c.classList.toggle("meno", m.prel>m.imm);
+    }else{
+      scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)); scritto(diff.s, "kWh"+(euroDiff(m) ? ", "+euroDiff(m) : ""));
+      diff.c.classList.toggle("meno", m.kp<m.kc);
+    }
+    vedi(lp, m.fv); scritto(lp, "Sopra: "+m.nSole); scritto(lc, m.fv ? "Sotto: "+m.nCasa : m.nCasa);
   }};
 }
 const SCENE_ENERGIA = {flusso:scenaFlusso, serbatoi:scenaSerbatoi, contatore:scenaContatore, led:scenaLed, porcellana:scenaPorcellana};
@@ -17721,19 +17999,25 @@ function disegnaScena(j){
   adattaScena();
 }
 // i nomi delle pinze sotto la scena: per cambiarli, e per vederle una per una quando sono piu di due
+const scambioW = w => w===null ? "—" : nW(Math.abs(w))+" W"+(w>=PARI ? " prelevati" : w<=-PARI ? " immessi" : "");
+// nell'ordine in cui scorre l'energia: contatore, fotovoltaico, casa e le sue parti
+const pinzeInOrdine = j => [...j.canali.filter(c=>c.fv), ...j.canali.filter(c=>!c.fv)];
 function pinzeSotto(j){
   const box = $("#en-nomi");
-  const piu = j.canali.filter(c=>!c.fv).length>1 || j.canali.filter(c=>c.fv).length>1;
+  const piu = !!j.rete || j.canali.filter(c=>!c.fv).length>1 || j.canali.filter(c=>c.fv).length>1;
   box.classList.toggle("solo-nomi", !piu);
-  const impronta = JSON.stringify(j.canali.map(c=>[c.k,c.nome,c.fv,c.muto, c.watt===null?null:Math.round(c.watt)]));
+  const impronta = JSON.stringify([j.rete && [j.rete.nome, j.rete.watt===null?null:Math.round(j.rete.watt)],
+    j.canali.map(c=>[c.k,c.nome,c.fv,c.muto, c.watt===null?null:Math.round(c.watt)])]);
   if(box.dataset.impronta===impronta) return;
   box.dataset.impronta = impronta;
-  box.replaceChildren(...j.canali.map(c=>{
-    const d = el("div","","en-nome-pinza "+(c.fv?"fv":"cons")), matita = bottone("✎","",()=>rinominaPinza(c));
+  const voce = (classe, c, testo) => {
+    const d = el("div","","en-nome-pinza "+classe), matita = bottone("✎","",()=>rinominaPinza(c));
     matita.classList.add("en-matita"); matita.title = "Cambia il nome";
-    metti(d, el("i"), el("b",c.nome), el("span", c.muto ? "non risponde" : c.watt===null ? "—" : nW(c.fv ? Math.abs(c.watt) : c.watt)+" W"), matita);
+    metti(d, el("i"), el("b",c.nome), el("span", testo), matita);
     return d;
-  }));
+  };
+  box.replaceChildren(...(j.rete ? [voce("rete", j.rete, j.rete.muto ? "non risponde" : scambioW(j.rete.watt))] : []),
+    ...pinzeInOrdine(j).map(c=>voce(c.fv?"fv":"cons", c, c.muto ? "non risponde" : c.watt===null ? "—" : nW(c.fv && !j.rete ? Math.abs(c.watt) : c.watt)+" W")));
 }
 // le anteprime in Impostazioni: la grafica vera, in piccolo, con numeri di prova
 function anteprimaEnergia(stile){
@@ -17810,7 +18094,7 @@ function paginaEnergia(){
     const x = await invia("/api/energia/prezzo",{prezzo: numero(prezzo), prezzo_fv: numero(prezzoFv)});
     if(!x.ok){const j = await x.json().catch(()=>({})); avvisa("Prezzo", typeof j.detail==="string"?j.detail:"Numero non valido")} else caricaEnergia();
   }); salva.style.marginTop = "12px";
-  costo.append(el("h3","Prezzi e canali"), el("div","Che cosa misura ogni pinza?","muto"), tipi, m, salva);
+  costo.append(el("h3","Prezzi e canali"), el("div","Che cosa misura ogni pinza? Se sta sul cavo che arriva dal contatore scegli «Contatore»: la casa viene calcolata.","muto"), tipi, m, salva);
   const scena = el("div"), nomi = el("div"); scena.id = "en-scena"; nomi.id = "en-nomi"; scena.hidden = nomi.hidden = true;
   radice.append(vuoto, scena, nomi, pinze, storico, file, costo); $("#vista").append(radice);
   let largoScena = 0;
@@ -17846,8 +18130,8 @@ async function caricaEnergia(primaVolta){
     const s = el("div","","en-pinza "+(c.fv?"fv":"cons")), testa = el("div","","en-testa"), punto = el("i"), matita = bottone("✎","",()=>rinominaPinza(c));
     punto.style.background = c.fv ? "var(--verde)" : "var(--rosso)"; matita.title = "Cambia il nome"; matita.classList.add("en-matita");
     testa.append(punto, el("b",c.nome), matita);
-    const prezzo = c.fv ? j.prezzo_fv : j.prezzo, watt = c.fv ? Math.abs(c.watt) : c.watt;
-    s.append(testa, el("div", c.fv ? "☀ Fotovoltaico, prodotti" : "Consumo", "en-tipo"+(c.fv?" fv":"")),
+    const prezzo = j.rete ? null : c.fv ? j.prezzo_fv : j.prezzo, watt = c.fv && !j.rete ? Math.abs(c.watt) : c.watt;
+    s.append(testa, el("div", c.fv ? "☀ Fotovoltaico, prodotti" : c.calcolata ? "Calcolata da contatore e fotovoltaico" : c.parte ? "Una parte della casa" : "Consumo", "en-tipo"+(c.fv?" fv":"")),
       el("div", c.muto ? "non risponde" : c.watt===null ? "—" : Math.round(watt).toLocaleString("it-IT")+" W", "en-watt"+(c.muto?" muto":"")));
     const tab = el("div","","en-tab"+(prezzo?"":" senza"));
     for(const [k,nome] of PERIODI){
@@ -17855,7 +18139,26 @@ async function caricaEnergia(primaVolta){
       if(prezzo) tab.append(el("b",inEuro(c.totali[k]*prezzo),"en-euro"));
     }
     s.append(tab);
-    if(!c.muto && !c.fv && c.watt<0) s.append(el("div","Valore negativo: la pinza è girata al contrario, oppure stai mandando corrente in rete.","muto"));
+    if(!c.muto && !c.fv && c.watt<0) s.append(el("div","Valore negativo. Se la pinza è sul cavo del contatore, in «Prezzi e canali» scegli «Contatore».","muto"));
+    return s;
+  };
+  const cartaRete = r => {
+    const s = el("div","","en-pinza rete"), testa = el("div","","en-testa"), punto = el("i"), matita = bottone("✎","",()=>rinominaPinza(r));
+    punto.style.background = "#378add"; matita.title = "Cambia il nome"; matita.classList.add("en-matita");
+    testa.append(punto, el("b",r.nome), matita);
+    s.append(testa, el("div","⇄ Contatore, scambio con la rete","en-tipo"),
+      el("div", r.muto ? "non risponde" : scambioW(r.watt), "en-watt"+(r.muto?" muto":"")));
+    const tab = el("div","","en-tab scambio"+(j.prezzo||j.prezzo_fv?"":" senza"));
+    tab.append(el("span",""), el("span","presi","muto"), el("span","dati","muto"));
+    for(const [k,nome] of PERIODI){
+      const t = r.totali[k];
+      tab.append(el("span",nome,"muto"), el("b",inKwh(t.prel)), el("b",inKwh(t.imm)));
+    }
+    s.append(tab);
+    if(j.prezzo || j.prezzo_fv){
+      const t = r.totali.giorno;
+      s.append(el("div",["Oggi", j.prezzo ? "spesi "+inEuro(t.prel*j.prezzo) : "", j.prezzo_fv ? "ricavati "+inEuro(t.imm*j.prezzo_fv) : ""].filter(Boolean).join(", "),"muto"));
+    }
     return s;
   };
   // con un solo Shelly il riepilogo sta di fianco alle schede; con piu di uno ognuno ha il suo, sotto le sue
@@ -17863,12 +18166,16 @@ async function caricaEnergia(primaVolta){
   pinze.classList.toggle("gruppi", apparecchi.length>1);
   if(apparecchi.length>1) pinze.replaceChildren(...apparecchi.map(id=>{
     const g = el("div","","en-gruppo"), suoi = j.canali.filter(c=>c.s===id);
-    g.append(...suoi.map(carta), ...(solare ? [riepilogoEnergia(suoi)] : []));      // senza fotovoltaico non serve
+    g.append(...(j.rete && j.rete.s===id ? [cartaRete(j.rete)] : []), ...pinzeInOrdine({canali:suoi}).map(carta), ...(solare ? [riepilogoEnergia(suoi)] : []));      // senza fotovoltaico non serve
     return g;
   }));
   else{
     const tutto = solare ? riepilogoEnergia(j.canali) : null; if(tutto) tutto.id = "en-riepilogo";
-    pinze.replaceChildren(...j.canali.map(carta), ...(tutto ? [tutto] : []));
+    pinze.replaceChildren(...(j.rete ? [cartaRete(j.rete)] : []), ...pinzeInOrdine(j).map(carta), ...(tutto ? [tutto] : []));
+  }
+  if(!nuova){
+    const rip = riparto();
+    if(rip.aggiorna(modelloEnergia(j, vistaEnergia))) pinze.prepend(rip.box);
   }
   for(const b of $("#en-periodi").children) b.classList.toggle("giallo", b.dataset.periodo===chiesto.periodo);
   $("#en-titolo").textContent = j.grafico.titolo;
@@ -17877,23 +18184,40 @@ async function caricaEnergia(primaVolta){
   else{scena.replaceChildren(); delete scena.dataset.chiave; scena.scena = null; disegnaEnergia(j)}
   $("#en-totali").replaceChildren(...j.canali.map((c,i)=>{
     const d = el("div"), punto = el("i"); punto.style.background = c.fv ? "var(--verde)" : "var(--rosso)";
-    d.append(punto, c.nome+": "+conCosto(j.grafico.serie[i].reduce((a,b)=>a+b,0), c.fv?j.prezzo_fv:j.prezzo)); return d;
-  }));
+    d.append(punto, c.nome+": "+conCosto(j.grafico.serie[i].reduce((a,b)=>a+b,0), j.rete ? null : c.fv?j.prezzo_fv:j.prezzo)); return d;
+  }), ...(j.rete ? [["presi dalla rete", j.grafico.prel, j.prezzo], ["dati alla rete", j.grafico.imm, j.prezzo_fv]].map(([cosa, serie, prezzo])=>{
+    const d = el("div"), punto = el("i"); punto.style.background = "#378add";
+    d.append(punto, j.rete.nome+", "+cosa+": "+conCosto(somma(serie), prezzo)); return d;
+  }) : []));
   $("#en-recupero").textContent = j.recupero.messaggio;
+  const etichetta = (i, t) => {const l = $(i).closest("label"); if(l && l.firstChild.textContent!==t) l.firstChild.textContent = t};
+  etichetta("#en-prezzo", j.rete ? "Energia presa dalla rete: prezzo al kWh (€)" : "Energia consumata: prezzo al kWh (€)");
+  etichetta("#en-prezzo-fv", j.rete ? "Energia data alla rete: quanto ti pagano al kWh (€)" : "Energia del fotovoltaico: valore al kWh (€)");
   if(primaVolta){ $("#en-prezzo").value = j.prezzo || ""; $("#en-prezzo-fv").value = j.prezzo_fv || "" }
   // le scelte dei canali si ridisegnano solo quando cambiano pinze, nomi o tipo
-  const scelti = $("#en-tipi"), impronta = JSON.stringify(j.canali.map(c=>[c.k,c.nome,c.fv]));
+  const scelti = $("#en-tipi"), impronta = JSON.stringify([j.pinze, j.rete ? j.canali[0].nome : null]);
   if(scelti.dataset.impronta!==impronta){
     scelti.dataset.impronta = impronta;
-    scelti.replaceChildren(...j.canali.map(c=>{
-      const s = scelte([["consumo","Consumo"],["fv","Fotovoltaico (produzione)"]]); s.value = c.fv ? "fv" : "consumo"; s.dataset.k = c.k;
+    const casella = (k, valore, partenza) => {
+      const i = el("input"); i.maxLength = 30; i.value = valore; i.placeholder = partenza; i.className = "en-nome-di";
+      i.onchange = async()=>{
+        const x = await invia("/api/energia/nome",{k, nome:i.value});
+        if(!x.ok) avvisa("Non salvato","Riprova.");
+        i.blur(); delete scelti.dataset.impronta; caricaEnergia();
+      };
+      i.onkeydown = e => {if(e.key==="Enter") i.blur()};
+      return i;
+    };
+    scelti.replaceChildren(...j.pinze.flatMap((c,n)=>{
+      const s = scelte([["consumo","Consumo (utenze di casa)"],["fv","Fotovoltaico (produzione)"],["rete","Contatore (scambio con la rete)"],
+        ["rete_inv","Contatore, pinza montata al contrario"]]); s.value = c.tipo; s.dataset.k = c.k;
       s.onchange = async()=>{
         const x = await invia("/api/energia/tipo",{k:c.k, tipo:s.value});
         if(!x.ok) avvisa("Non salvato","Riprova.");
         s.blur(); caricaEnergia();
       };
-      return campo(c.nome, s);
-    }));
+      return [campo("Pinza "+(n+1)+": nome", casella(c.k, c.nome, c.partenza)), campo("Pinza "+(n+1)+": che cosa misura", s)];
+    }), ...(j.rete ? [campo("La casa, calcolata: nome", casella("casa", j.canali[0].nome, "Casa"))] : []));
   }
 }
 const STILI_GRAFICO = [["sopra","Sopra e sotto"],["colonne","Colonne"],["righe","Righe"]];
@@ -17902,8 +18226,8 @@ const breve = v => v.toLocaleString("it-IT",{maximumFractionDigits: v<10?1:0});
 const somma = lista => lista.reduce((a,b)=>a+b,0);
 // consumato e prodotto per ogni colonna del periodo, sommando i canali dello stesso tipo
 function dueSerie(j){
-  const uno = fv => j.grafico.etichette.map((_,i)=>somma(j.grafico.serie.filter((s,n)=>!!j.canali[n].fv===fv).map(s=>s[i])));
-  return {cons:uno(false), prod:uno(true), fv:j.canali.some(c=>c.fv)};
+  const uno = fv => j.grafico.etichette.map((_,i)=>somma(j.grafico.serie.filter((s,n)=>!!j.canali[n].fv===fv && !j.canali[n].parte).map(s=>s[i])));
+  return {cons:uno(false), prod:uno(true), fv:j.canali.some(c=>c.fv), prel:j.grafico.prel, imm:j.grafico.imm};
 }
 function gruppi(j, d, stile){     // le colonne si raccolgono in pochi gruppi leggibili anche dal telefono
   const n = j.grafico.etichette.length, per = vistaEnergia.periodo;
@@ -17911,11 +18235,12 @@ function gruppi(j, d, stile){     // le colonne si raccolgono in pochi gruppi le
   const fuori = [];
   for(let i=0;i<n;i+=passo){
     if(passo===5 && n-i<5 && fuori.length) { const u = fuori[fuori.length-1];      // gli ultimi giorni vanno nell'ultimo gruppo
-      u.cons += somma(d.cons.slice(i)); u.prod += somma(d.prod.slice(i)); u.nome = u.da+"–"+n; u.lungo = "Giorni "+u.nome; break; }
+      u.cons += somma(d.cons.slice(i)); u.prod += somma(d.prod.slice(i)); if(d.prel){u.prel += somma(d.prel.slice(i)); u.imm += somma(d.imm.slice(i))} u.nome = u.da+"–"+n; u.lungo = "Giorni "+u.nome; break; }
     const fine = Math.min(n,i+passo), primo = j.grafico.etichette[i];
     const nome = per==="giorno" ? (passo>1 ? i+"–"+fine : primo) : passo>1 ? (i+1)+"–"+fine : primo;
     const lungo = per==="giorno" ? "Ore "+(passo>1?nome:primo+"–"+fine) : per==="mese" ? (passo>1?"Giorni ":"Giorno ")+nome : nome;
-    fuori.push({nome, lungo, da:i+1, cons:somma(d.cons.slice(i,fine)), prod:somma(d.prod.slice(i,fine))});
+    fuori.push({nome, lungo, da:i+1, cons:somma(d.cons.slice(i,fine)), prod:somma(d.prod.slice(i,fine)),
+      prel:d.prel ? somma(d.prel.slice(i,fine)) : 0, imm:d.imm ? somma(d.imm.slice(i,fine)) : 0});
   }
   return fuori;
 }
@@ -17927,20 +18252,31 @@ function riquadriTotali(j, d){
     if(soldi) x.append(el("span",soldi));
     return x;
   };
-  box.append(uno("cons","▼ Consumati",inKwh(c), j.prezzo ? inEuro(c*j.prezzo) : ""));
+  const prel = d.prel ? somma(d.prel) : 0, imm = d.imm ? somma(d.imm) : 0;
+  const nCasa = d.prel ? nomeDi(j.canali.filter(x=>!x.fv && !x.parte), "Casa") : "Consumati";
+  const nSole = d.prel ? nomeDi(j.canali.filter(x=>x.fv), "Fotovoltaico") : "Prodotti";
+  box.append(uno("cons","▼ "+nCasa,inKwh(c), !d.prel && j.prezzo ? inEuro(c*j.prezzo) : ""));
   if(d.fv){
-    box.append(uno("prod","▲ Prodotti",inKwh(p), j.prezzo_fv ? inEuro(p*j.prezzo_fv) : ""));
-    const euro = p*j.prezzo_fv-c*j.prezzo;
-    const x = uno("diff "+(p>=c?"prod":"cons"), "Differenza", conSegno(p-c)+" kWh",
-      j.prezzo && j.prezzo_fv ? (euro>=0?"+":"−")+inEuro(Math.abs(euro)) : "");
-    x.title = "Prodotti meno consumati: "+(p>=c ? "hai prodotto più di quanto hai consumato" : "hai consumato più di quanto hai prodotto");
-    box.append(x);
+    box.append(uno("prod","▲ "+nSole,inKwh(p), !d.prel && j.prezzo_fv ? inEuro(p*j.prezzo_fv) : ""));
+    if(!d.prel){
+      const euro = p*j.prezzo_fv-c*j.prezzo;
+      const x = uno("diff "+(p>=c?"prod":"cons"), "Differenza", conSegno(p-c)+" kWh",
+        j.prezzo && j.prezzo_fv ? (euro>=0?"+":"−")+inEuro(Math.abs(euro)) : "");
+      x.title = "Prodotti meno consumati: "+(p>=c ? "hai prodotto più di quanto hai consumato" : "hai consumato più di quanto hai prodotto");
+      box.append(x);
+    }
+  }
+  if(d.prel){
+    const nRete = nomeDi([j.rete], "Rete");
+    box.append(uno("cons", nRete+", presi", inKwh(prel), j.prezzo ? inEuro(prel*j.prezzo) : ""),
+      uno("prod", nRete+", dati", inKwh(imm), j.prezzo_fv ? inEuro(imm*j.prezzo_fv) : ""));
   }
   conti.append(box);
   return conti;
 }
 function riepilogoEnergia(canali){     // oggi, settimana, mese e anno in un colpo d'occhio
   const r = el("div","","riquadro en-riepilogo"), t = el("div","","en-quadro");
+  canali = canali.filter(x=>!x.parte);
   const usa = canali.some(x=>!x.fv), fa = canali.some(x=>x.fv), due = usa && fa;
   const n = v => v.toLocaleString("it-IT",{maximumFractionDigits: v<10?2:1});
   t.style.gridTemplateColumns = "auto repeat("+(due?3:1)+",minmax(0,1fr))";
@@ -17969,8 +18305,10 @@ function disegnaEnergia(j){
     b.dataset.stile = k; b.setAttribute("aria-pressed",k===stile); scelta.append(b);
   }
   const racconta = g => {
-    const righe = [el("div",g.lungo), el("div","Consumati: "+conCosto(g.cons,j.prezzo),"rosso")];
-    if(d.fv) righe.push(el("div","Prodotti: "+conCosto(g.prod,j.prezzo_fv),"verde"), el("div","Differenza: "+conSegno(g.prod-g.cons)+" kWh",g.prod>=g.cons?"verde":"rosso"));
+    const righe = [el("div",g.lungo), el("div","Consumati: "+conCosto(g.cons,d.prel?null:j.prezzo),"rosso")];
+    if(d.fv) righe.push(el("div","Prodotti: "+conCosto(g.prod,d.prel?null:j.prezzo_fv),"verde"));
+    if(d.prel) righe.push(el("div","Presi dalla rete: "+conCosto(g.prel,j.prezzo),"rosso"), el("div","Dati alla rete: "+conCosto(g.imm,j.prezzo_fv),"verde"));
+    else if(d.fv) righe.push(el("div","Differenza: "+conSegno(g.prod-g.cons)+" kWh",g.prod>=g.cons?"verde":"rosso"));
     dettaglio.replaceChildren(...righe);
   };
   const pezzi = [riquadriTotali(j,d), scelta];
@@ -18058,7 +18396,7 @@ function disegnaEnergia(j){
 async function rinominaPinza(c){
   const nome = el("input"); nome.maxLength = 30; nome.value = c.nome; nome.id = "en-nome";
   const m = el("div","","modulo"); m.append(campo("Nome",nome));
-  if(!await finestrella({titolo:"Nome della pinza", ok:"Salva", extra:m, testo:"Per esempio: Lavatrice, Boiler, Casa. Vuoto = nome di partenza."})) return;
+  if(!await finestrella({titolo:"Nome della pinza", ok:"Salva", extra:m, testo:"Per esempio: Lavatrice, Boiler, Casa. Vuoto = il nome scritto sullo Shelly."})) return;
   const x = await invia("/api/energia/nome",{k:c.k, nome:nome.value});
   if(!x.ok){avvisa("Non salvato","Riprova."); return}
   caricaEnergia();
