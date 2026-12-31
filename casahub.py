@@ -1334,10 +1334,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.45"
+VERSIONE = "0.2.46"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.46", [
+        ("migliorato", "Orari del termostato: Salva e Annulla compaiono accanto alla ✕ solo sulla fascia che stai cambiando, senza più scorrere in fondo. Salva la registra subito, Annulla la riporta com'era."),
+        ("migliorato", "Orari del termostato: la ✕ elimina la fascia dopo una conferma. In alto c'è il tasto Chiudi, che avvisa se hai modifiche non salvate."),
+    ]),
     ("0.2.45", [
         ("nuovo", "Energia: cinque nuove grafiche (Flusso vivo, Serbatoi, Contatore, Colonne di luce, Porcellana) per pannello web, app e touchscreen."),
         ("nuovo", "Impostazioni, Pannello web, App e Touchscreen: la grafica dell'energia si sceglie con l'anteprima. «Attuale» resta quella di prima."),
@@ -9173,7 +9177,7 @@ SCHERMO_EXTRA = r"""<style>
  html[data-tocco] .btn{min-height:52px;min-width:52px}
  html[data-tocco] .modi .btn{flex:1}
  html[data-tocco] .gg{min-height:48px;font-size:15px}
- html[data-tocco] .modulo.gg-campi{display:flex;flex-wrap:wrap;gap:14px;max-width:none;align-items:flex-end} html[data-tocco] .gg-campi>.btn{margin-left:auto}
+ html[data-tocco] .modulo.gg-campi{display:flex;flex-wrap:wrap;gap:14px;max-width:none;align-items:flex-end} html[data-tocco] .gg-campi>.tre{margin-left:auto} html[data-tocco] .tre .btn{min-height:56px;padding:0 20px}
  html[data-tocco] input.ora-tocco{width:110px;text-align:center;font-size:22px;font-weight:800;padding:9px}
  .passi small{display:block;font-size:11px;font-weight:800;color:var(--muto2);text-transform:uppercase} .passi>div{display:flex;align-items:center;gap:8px;margin-top:6px}
  html[data-tocco] .passi .gg{width:56px;font-size:28px;flex:none;color:var(--testo)} html[data-tocco] .passi input{width:88px;margin:0;text-align:center;font-size:22px;font-weight:800;padding:9px}
@@ -12685,11 +12689,25 @@ details.al-tendina.al-gruppo[open],details.al-tendina.al-modo[open]{padding-bott
  .gg-giorni.rapidi{grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:10px}
  .gg{min-width:0;padding:10px 0;border-radius:8px;border:1px solid var(--linea);background:none;color:var(--muto2);font-family:inherit;font-size:calc(12px + var(--piu,0px)*.5);font-weight:800;cursor:pointer}
  .gg.on{background:#f0b90d;border-color:#f0b90d;color:#181a20} .rapidi .gg{padding:6px 0}
- .modulo.gg-campi{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:8px;align-items:end;max-width:420px}
+ .modulo.gg-campi{display:grid;grid-template-columns:repeat(3,minmax(0,130px)) auto;gap:8px;align-items:end;justify-content:start}
+ .crono .rigafascia{container-type:inline-size}
+ .tre{display:flex;gap:8px;align-items:stretch} .tre .btn{min-height:44px;margin:0;white-space:nowrap} .tre .via{min-width:52px}
+ .tre .btn[hidden]{display:none} .occupato .tre .btn{opacity:.5;pointer-events:none}
+ .btn.salva,html[data-tocco] .btn.salva{background:#1f9d55;border-color:#1f9d55;color:#fff;box-shadow:none}
+ .modulo.resto{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
+ .crono .rigafascia.nonsalvata{border-color:#e8a100;box-shadow:0 0 0 2px rgba(232,161,0,.5)}
+ .avviso-fascia{color:#c77800;font-weight:800;margin-top:6px} .avviso-fascia.fatto{color:#1f9d55} .avviso-fascia:empty{display:none}
+ html[data-tocco] .avviso-fascia{color:#ffc857} html[data-tocco] .avviso-fascia.fatto{color:#4cd98a}
+ .azioni-orari{display:flex;gap:8px;flex-wrap:wrap;align-items:stretch} .azioni-orari .btn{margin:0}
+ @media(max-width:520px){.azioni-orari{width:100%;flex-wrap:nowrap} .azioni-orari .btn:first-child{flex:1;min-width:0}}
+ @container (max-width:640px){
+   .rigafascia .modulo.gg-campi{grid-template-columns:repeat(3,minmax(0,1fr))}
+   .rigafascia .gg-campi>.tre{grid-column:1/-1;flex:0 0 100%;justify-content:flex-end;margin-top:4px}
+   #editor .tre .btn{flex:1;min-width:0;padding:0 6px} #editor .tre .via{flex:0 0 64px}
+ }
  .zona .capo .destra{display:flex;align-items:center;gap:8px} .btn.ingranaggio{width:40px;height:40px;padding:0;font-size:20px;line-height:1}
  .spiega{margin-top:8px} .anteprima-fasce{margin-top:10px;max-height:40vh;overflow:auto;font-weight:700;line-height:1.8}
  .gg-campi>*{min-width:0} .gg-campi input{width:100%;box-sizing:border-box}
- @media(max-width:520px){.modulo.gg-campi{grid-template-columns:repeat(2,minmax(0,1fr))}.gg-campi>.btn{justify-self:end}}
  .settimana{margin:14px 0;max-width:520px} .gg-riga{display:flex;align-items:center;gap:8px;margin-bottom:4px} .gg-riga>span{width:34px;font-size:12px;color:var(--muto)}
  .gg-barra{position:relative;flex:1;height:14px;border-radius:4px;background:var(--pallino);overflow:hidden} .gg-barra i{position:absolute;top:0;bottom:0}
  .gg-ore{display:flex;justify-content:space-between;margin-left:42px;font-size:11px;color:var(--muto)}
@@ -14435,13 +14453,76 @@ function campoOra(testo, casella){
   return campo(testo, casella);
 }
 // cronotermostato: per ogni fascia si toccano i giorni, poi dalle, alle e gradi
-function editorFasce(iniziali, baseIniziale){
+function editorFasce(iniziali, baseIniziale, manda){
   const tutto = el("div","","crono"), righe = el("div"), settimana = el("div","","settimana");
   const numero = v => {const i = el("input"); i.type = "number"; i.step = "0.1"; i.min = 5; i.max = 30; i.value = v; return i};
-  const base = numero(baseIniziale===undefined?17:baseIniziale);
+  let baseSalvata = baseIniziale===undefined?17:baseIniziale;
+  const base = numero(baseSalvata);
   const leggiRiga = x => ({giorni:x.tasti.map((b,i)=>b.classList.contains("on")?i:-1).filter(i=>i>=0), dalle:x.dalle.value, alle:x.alle.value, temp:parseFloat(x.temp.value)});
+  const pulita = f => ({giorni:[...f.giorni].sort(), dalle:f.dalle, alle:f.alle, temp:Math.round(f.temp*10)/10});
+  const completa = f => f.giorni.length>0 && !!f.dalle && !!f.alle && f.temp>=5 && f.temp<=30;
+  const diversa = x => !x.salvata || JSON.stringify(pulita(leggiRiga(x)))!==JSON.stringify(x.salvata);
+  const baseDiversa = () => parseFloat(base.value)!==baseSalvata;
+  const quando = giorni => giorni.length===7 ? "tutti i giorni" : giorni.map(g=>GIORNI[g]).join(" ");
+  const mostra = (dove, tre, avviso, nuova, cambiata) => {
+    dove.classList.toggle("nonsalvata", nuova || cambiata);
+    tre.salva.hidden = tre.annulla.hidden = !(nuova || cambiata);
+    avviso.textContent = nuova ? "Nuova, non ancora salvata" : cambiata ? "Modificata, non ancora salvata" : dove.fatto ? "✓ Salvata" : "";
+    avviso.classList.toggle("fatto", !(nuova || cambiata));
+  };
+  const salvata = dove => {dove.fatto = true; disegna(); setTimeout(()=>{dove.fatto = false; disegna()}, 2500)};
+  // una richiesta per volta: un doppio tocco non deve salvare due volte
+  let occupato = false;
+  const lavora = async fare => {
+    if(occupato) return;
+    occupato = true; tutto.classList.add("occupato");
+    try{await fare()} finally{occupato = false; tutto.classList.remove("occupato"); disegna()}
+  };
+  const giaSalvate = senza => [...righe.children].filter(x=>x!==senza && x.salvata).map(x=>x.salvata);
+  const salvaFascia = x => lavora(async()=>{
+    const f = leggiRiga(x);
+    if(!completa(f)){avvisa("Non salvata","Scegli almeno un giorno e compila orari e gradi (da 5 a 30)."); return}
+    const elenco = [...giaSalvate(x), pulita(f)];
+    if(!senzaSovrapposizioni(elenco).sovrapposte){
+      if(await manda({fasce:elenco, base:baseSalvata})){x.salvata = pulita(f); salvata(x)}
+      return;
+    }
+    // si accavalla: si guarda tutto quello che e sullo schermo, comprese le altre modifiche
+    const buone = [...righe.children].filter(y=>completa(leggiRiga(y)) || y.salvata);
+    const tutte = buone.map(y=>completa(leggiRiga(y)) ? pulita(leggiRiga(y)) : y.salvata);
+    const nuovo = senzaSovrapposizioni(tutte), fasce = nuovo.sovrapposte ? nuovo.fasce : tutte;
+    const anteprima = el("div","","anteprima-fasce");
+    for(const v of fasce) anteprima.append(el("div", quando(v.giorni)+" · "+v.dalle+" - "+v.alle+" · "+gradi(v.temp)));
+    if(!await finestrella({titolo:"Orari sovrapposti", ok:nuovo.sovrapposte?"Aggiusta e salva":"Salva tutto", annulla:"Correggo io", extra:anteprima,
+        testo:nuovo.sovrapposte ? "Due o più fasce coprono le stesse ore. Posso aggiustarle così, facendo valere quella che inizia dopo:"
+          : "Per non accavallare le fasce salvo anche le altre modifiche:"})) return;
+    if(!await manda({fasce, base:baseSalvata})) return;
+    if(nuovo.sovrapposte){buone.forEach(y=>y.remove()); fasce.forEach(v=>salvata(fascia(v, v)))}
+    else buone.forEach((y,i)=>{y.salvata = tutte[i]; salvata(y)});
+  });
+  const annullaFascia = x => {if(x.salvata) x.metti(x.salvata); else x.remove(); disegna()};
+  const togliFascia = x => lavora(async()=>{
+    const f = x.salvata;
+    if(!f){x.remove(); return}      // mai salvata: non c'e niente da cancellare
+    if(!await finestrella({titolo:"Elimina fascia", pericolo:true, ok:"Elimina",
+        testo:"Elimino la fascia dalle "+f.dalle+" alle "+f.alle+" ("+quando(f.giorni)+")?"})) return;
+    if(await manda({fasce:giaSalvate(x), base:baseSalvata})) x.remove();
+  });
+  const salvaBase = () => lavora(async()=>{
+    const b = Math.round(parseFloat(base.value)*10)/10;
+    if(!(b>=5 && b<=30)){avvisa("Non salvato","I gradi del resto del tempo vanno da 5 a 30."); return}
+    if(await manda({fasce:giaSalvate(), base:b})){baseSalvata = b; base.value = b; salvata(rigaResto)}
+  });
+  const treTasti = (salva, annulla) => {
+    const t = el("div","","tre");
+    t.salva = bottone("✓ Salva","salva",salva); t.annulla = bottone("Annulla","",annulla);
+    t.append(t.salva, t.annulla);
+    return t;
+  };
   const disegna = () => {
     const resto = parseFloat(base.value);
+    for(const x of righe.children) mostra(x, x.tre, x.avviso, !x.salvata, !!x.salvata && diversa(x));
+    mostra(rigaResto, treResto, avvisoResto, false, baseDiversa());
     for(const x of righe.children){
       const f = leggiRiga(x);
       x.spiega.textContent = !f.giorni.length ? "Scegli almeno un giorno." : !f.dalle || !f.alle || isNaN(f.temp) ? "" :
@@ -14467,7 +14548,7 @@ function editorFasce(iniziali, baseIniziale){
       riga.append(el("span",g), barra); return riga;
     }), Object.assign(el("div","","gg-ore"),{innerHTML:"<span>0</span><span>6</span><span>12</span><span>18</span><span>24</span>"}));
   };
-  const fascia = v => {
+  const fascia = (v, salvato) => {
     const x = el("div","","rigafascia"), giorni = el("div","","gg-giorni"), rapidi = el("div","","gg-giorni rapidi"), campi = el("div","","modulo gg-campi");
     const metti = (b,si) => {b.classList.toggle("on",si); b.setAttribute("aria-pressed",si)};
     x.tasti = GIORNI.map((g,i)=>{
@@ -14483,18 +14564,25 @@ function editorFasce(iniziali, baseIniziale){
     x.dalle = el("input"); x.dalle.type = "time"; x.dalle.value = v.dalle;
     x.alle = el("input"); x.alle.type = "time"; x.alle.value = v.alle;
     x.temp = numero(v.temp);
-    const via = bottone("✕","rosso",()=>{x.remove(); disegna()}); via.setAttribute("aria-label","Togli questa fascia");
-    campi.append(campoOra("Dalle",x.dalle), campoOra("Alle",x.alle), campoGradi("Gradi",x.temp), via);
-    x.spiega = el("div","","muto spiega");
-    x.append(giorni, rapidi, campi, x.spiega); x.oninput = disegna;
+    const via = bottone("✕","rosso via",()=>togliFascia(x)); via.setAttribute("aria-label","Elimina questa fascia");
+    x.tre = treTasti(()=>salvaFascia(x), ()=>annullaFascia(x)); x.tre.append(via);
+    campi.append(campoOra("Dalle",x.dalle), campoOra("Alle",x.alle), campoGradi("Gradi",x.temp), x.tre);
+    x.spiega = el("div","","muto spiega"); x.avviso = el("div","","avviso-fascia"); x.avviso.setAttribute("role","status");
+    x.append(giorni, rapidi, campi, x.spiega, x.avviso); x.oninput = disegna;
+    x.salvata = salvato ? pulita(salvato) : null;
+    x.metti = f => {x.tasti.forEach((t,i)=>metti(t, f.giorni.includes(i))); x.dalle.value = f.dalle; x.alle.value = f.alle; x.temp.value = f.temp};
     righe.append(x);
+    return x;
   };
-  iniziali.forEach(fascia);
+  const rigaResto = el("div","","rigaresto"), modulo = el("div","","modulo resto"), avvisoResto = el("div","","avviso-fascia");
+  const treResto = treTasti(()=>salvaBase(), ()=>{base.value = baseSalvata; disegna()});
+  modulo.append(campoGradi("Resto del tempo (gradi)",base), treResto); rigaResto.append(modulo, avvisoResto);
+  iniziali.forEach(v=>fascia(v, v));
   base.oninput = () => disegna();
-  const resto = el("div","","modulo"); resto.append(campoGradi("Resto del tempo (gradi)",base));
-  tutto.append(righe, bottone("+ Aggiungi fascia","",()=>{fascia({giorni:[0,1,2,3,4],dalle:"12:00",alle:"14:00",temp:20}); disegna()}), resto,
+  tutto.append(righe, bottone("+ Aggiungi fascia","",()=>{fascia({giorni:[0,1,2,3,4],dalle:"12:00",alle:"14:00",temp:20}); disegna()}), rigaResto,
     el("div","Accende all'ora di «Dalle» e finisce all'ora di «Alle». Se due fasce si sovrappongono vale quella che inizia dopo. 22:00-06:00 continua il giorno dopo.","muto"), settimana);
   disegna();
+  tutto.sporco = () => baseDiversa() || [...righe.children].some(diversa);
   tutto.leggi = () => {
     const fasce = [...righe.children].map(leggiRiga), b = parseFloat(base.value);
     return isNaN(b) || fasce.some(f=>!f.giorni.length || !f.dalle || !f.alle || isNaN(f.temp)) ? null : {fasce, base:b};
@@ -14556,18 +14644,18 @@ function chiudiOrari(chi){
   orariDi = zonaAperta = null; $("#editor").replaceChildren();
 }
 function apriOrari(chi, titolo, spiegazione, indirizzo, programma){
-  const e = $("#editor"), f = el("div","","riquadro"), orari = editorFasce(programma.fasce, programma.base);
+  const e = $("#editor"), f = el("div","","riquadro");
+  const orari = editorFasce(programma.fasce, programma.base, letto=>mandaTermostato(indirizzo, letto));
   zonaAperta = orariDi = chi;
-  const chiudi = () => chiudiOrari(), t = el("div","","azioni");
-  t.append(bottone("Salva orari","giallo",async()=>{
-    const letto = orari.leggi();
-    if(!letto){avvisa("Non salvati","Per ogni fascia scegli almeno un giorno e compila orari e gradi."); return}
-    if(!await controllaSovrapposte(letto)) return;
-    if(await mandaTermostato(indirizzo, letto)) chiudi();
-  }), bottone("Annulla","",chiudi));
-  const cima = el("div","","titolo-orari");
-  cima.append(el("h3",titolo), bottone("❐ Copia su altre stanze","",()=>copiaOrari(chi, orari, indirizzo)));
-  f.append(cima, el("div",spiegazione,"muto"), orari, t);
+  const chiudi = async()=>{
+    if(orari.sporco() && !await finestrella({titolo:"Modifiche non salvate", testo:"Hai modifiche non salvate. Chiudo senza salvarle?",
+        ok:"Chiudi senza salvare", annulla:"Resto qui", pericolo:true})) return;
+    chiudiOrari();
+  };
+  const cima = el("div","","titolo-orari"), destra = el("div","","azioni-orari");
+  destra.append(bottone("❐ Copia su altre stanze","",()=>copiaOrari(chi, orari, indirizzo)), bottone("Chiudi","chiudi-orari",chiudi));
+  cima.append(el("h3",titolo), destra);
+  f.append(cima, el("div",spiegazione,"muto"), orari);
   e.replaceChildren(f); f.scrollIntoView({behavior:"smooth"});
 }
 async function copiaOrari(chi, orari, indirizzo){
