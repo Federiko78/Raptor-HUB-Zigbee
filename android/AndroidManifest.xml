@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="it.raptorhub.app" android:versionCode="5" android:versionName="1.4">
+    package="it.raptorhub.app" android:versionCode="11" android:versionName="1.10">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- per accendere la VPN quando serve -->
+    <queries><package android:name="com.tailscale.ipn" /></queries>
     <!-- per l'allarme: restare in ascolto, suonare e mostrarsi anche a schermo spento -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -11,11 +14,13 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- per aggiornare l'app da GitHub: installa solo dopo la conferma di chi la usa -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- il pannello sta sulla rete di casa, in http -->
     <application android:label="@string/nome" android:icon="@mipmap/icona"
         android:allowBackup="false" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true"
-            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:theme="@style/Avvio"
             android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode">
             <intent-filter>
@@ -28,6 +33,7 @@
             android:launchMode="singleInstance" android:excludeFromRecents="true" android:taskAffinity=""
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
         <service android:name=".AvvisiService" android:exported="false" />
+        <receiver android:name=".Installato" android:exported="false" />
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

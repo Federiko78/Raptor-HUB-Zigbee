@@ -1381,10 +1381,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.54"
+VERSIONE = "0.2.55"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.55", [("nuovo", "App Raptor Hub: nella rotellina c'è «Aggiorna l'app», che prende la versione nuova e la installa dopo la tua conferma. Serve l'app 1.9 o successiva.")]),
     ("0.2.54", [("nuovo", "Termostato in Centralizzato: con la matita sulla scheda gialla cambi il nome «Casa» (per esempio «Salone»). Il nome nuovo compare dappertutto. Si cambia dal pannello web e dall'app.")]),
     ("0.2.53", [("nuovo", "Energia: puoi prendere i dati dall'inverter invece che dallo Shelly. Si sceglie dal pannello web, pagina Energia, «Da dove prendo i dati», con ricerca e prova di lettura."),
                 ("nuovo", "Inverter Zucchetti Azzurro ibrido; Sofar ibrido e Huawei SUN2000 in prova."),
@@ -11216,7 +11217,11 @@ APP_SCHERMO = r"""<style>
     const chiudi = () => {d.close(); d.remove()};
     const no = bottone("Annulla","",chiudi); no.dataset.annulla = "1";
     d.append(el("h3","Raptor Hub"), bottone("Pannello completo","giallo",()=>{location.href = "/"}),
-      bottone("Impostazioni dell'app","",()=>{chiudi(); location.href = "raptorapp://impostazioni"}), no);
+      bottone("Impostazioni dell'app","",()=>{chiudi(); location.href = "raptorapp://impostazioni"}));
+    // dalla 1.9 l'app sa aggiornarsi da sola
+    const rilascio = navigator.userAgent.match(/RaptorApp[/]([0-9]+)[.]([0-9]+)/);
+    if(rilascio && (+rilascio[1]>1 || +rilascio[2]>=9)) d.append(bottone("Aggiorna l'app","",()=>{chiudi(); location.href = "raptorapp://aggiorna"}));
+    d.append(no);
     d.addEventListener("cancel", e=>{e.preventDefault(); chiudi()});
     document.body.append(d); d.showModal();
   };

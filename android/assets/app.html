@@ -24,6 +24,9 @@ input:focus{outline:2px solid #ffc857;border-color:transparent} input::placehold
 .tasto{display:block;width:100%;min-height:54px;margin-top:12px;border:0;border-radius:14px;background:#263353;color:#eef3fd;font:800 16px "Casa Monitor",system-ui,sans-serif;box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}
 .tasto.giallo{background:linear-gradient(180deg,#ffd784,#f6b53a);color:#181a20}
 [hidden]{display:none!important}
+.piccolo{font-size:13px;margin-top:12px}
+.novita{margin:12px 0 0 18px;color:#eef3fd;font-size:15px} .novita li{margin-top:6px}
+.barra{height:12px;margin-top:14px;border-radius:12px;background:#0f1628;overflow:hidden} .barra i{display:block;height:100%;background:#ffc857}
 @media(max-height:520px){main{gap:8px;padding:8px 16px} body.alto main{padding-top:8px} .marca{font-size:15px;display:flex;align-items:center;gap:10px} .marca img{width:54px;height:54px;margin:-8px 0} .lastra{max-width:620px;padding:12px 20px} h1{font-size:17px;margin-bottom:6px} input{padding:9px;margin-top:5px;font-size:18px} .errato{min-height:0;margin-top:4px} .leva{padding:7px 2px} .leva small{margin-top:1px} .tasto{min-height:42px;margin-top:8px}}
 </style></head><body><main></main>
 <script>
@@ -46,7 +49,7 @@ const pulito = t => {
   return /^[A-Za-z0-9.-]+(:[0-9]{1,5})?$/.test(t) ? t : "";
 };
 function campoIndirizzo(){
-  const l = el("label","Indirizzo della Raspberry (di casa o di Tailscale)","campo"), i = el("input"), errato = el("div","","errato");
+  const l = el("label","Indirizzo di Raptor Hub (di casa o di Tailscale)","campo"), i = el("input"), errato = el("div","","errato");
   i.type = "text"; i.inputMode = "url"; i.autocomplete = "off"; i.autocapitalize = "off"; i.spellcheck = false;
   i.placeholder = "per esempio 192.168.1.50"; i.value = DATI.indirizzo.replace(/:60000$/,"");
   l.append(i);
@@ -66,15 +69,48 @@ const MODI = {
   impostazioni(){
     const acceso = leva("Tieni lo schermo acceso","Il telefono non si spegne finché l'app è aperta. Meglio in carica.",DATI.acceso),
       saver = leva("Screensaver come sul monitor","Orologio e stanze quando nessuno tocca. Si sceglie sul pannello, in Aspetto e screensaver.",DATI.saver),
+      subito = leva("Parti dallo screensaver","Quando apri l'app da chiusa compare subito lo screensaver. Per entrare tieni premuto.",DATI.saver && DATI.subito),
       avvisi = leva("Allarme su questo telefono", DATI.situazione || "Suona quando scatta l'allarme. Come arriva si sceglie sul pannello, in Notifiche.", DATI.avvisi);
-    main.append(lastra(el("h1","Impostazioni dell'app"), acceso, saver, avvisi,
-      tasto("Salva",()=>vai("salva?acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0)+"&avvisi="+(avvisi.getAttribute("aria-checked")==="true"?1:0)),"giallo"),
-      tasto("Annulla",()=>vai("annulla"))));
+    // partire dallo screensaver vuol dire averlo acceso
+    const su = t => t.getAttribute("aria-checked")==="true";
+    subito.addEventListener("click", ()=>{if(su(subito)) saver.setAttribute("aria-checked",true)});
+    saver.addEventListener("click", ()=>{if(!su(saver)) subito.setAttribute("aria-checked",false)});
+    main.append(lastra(el("h1","Impostazioni dell'app"), acceso, saver, subito, avvisi,
+      tasto("Salva",()=>vai("salva?acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0)+"&subito="+(su(subito)?1:0)+"&avvisi="+(avvisi.getAttribute("aria-checked")==="true"?1:0)),"giallo"),
+      tasto("Aggiorna l'app",()=>vai("aggiorna")), tasto("Annulla",()=>vai("annulla")), el("p","Versione dell'app "+DATI.versione,"piccolo")));
+  },
+  aggiorna(){
+    const dentro = el("div");
+    main.append(lastra(el("h1","Aggiorna l'app"), dentro));
+    const chiudi = t => tasto(t||"Chiudi",()=>vai("annulla"));
+    // l'app chiama questa funzione a ogni passo
+    window.aggStato = s => {
+      const cose = [];
+      if(s.fase==="cerco") cose.push(el("p","Guardo se c'è una versione nuova…"), chiudi("Annulla"));
+      if(s.fase==="ultima") cose.push(el("p","Hai già l'ultima versione, la "+s.versione+"."), chiudi());
+      if(s.fase==="nuova"){
+        const elenco = el("ul","","novita");
+        (s.novita||[]).forEach(n=>elenco.append(el("li",n)));
+        cose.push(el("p","C'è la versione "+s.versione+" (ora hai la "+s.mia+")."), elenco, tasto("Aggiorna",()=>vai("scarica"),"giallo"), chiudi("Non ora"));
+      }
+      if(s.fase==="scarico"){
+        const barra = el("div","","barra"), i = el("i"); i.style.width = s.parte+"%"; barra.append(i);
+        cose.push(el("p","Scarico… "+s.parte+"%"), barra);
+      }
+      if(s.fase==="permesso") cose.push(el("p","La prima volta devi permettere a Raptor Hub di installare app. Tocca Consenti, attiva l'interruttore e torna indietro."), tasto("Consenti",()=>vai("consenti"),"giallo"), chiudi("Non ora"));
+      if(s.fase==="installo") cose.push(el("p","Android ti chiede conferma: tocca Aggiorna. Alla fine l'app si chiude, riaprila."), chiudi());
+      if(s.fase==="errore") cose.push(el("p",s.testo), tasto("Riprova",()=>vai("aggiorna"),"giallo"), chiudi());
+      dentro.replaceChildren(...cose);
+    };
+    aggStato({fase:"cerco"});
   },
   errore(){
-    corpo.className = "pieno";
-    main.append(marca(), lastra(el("h1","La Raspberry non risponde"), el("p","Controlla il Wi-Fi di casa o, se sei fuori, che Tailscale sia acceso. Riprovo da solo tra pochi secondi."),
-      tasto("Riprova",()=>vai("riprova"),"giallo"), tasto("Cambia indirizzo",()=>vai("cambia"))));
+    // una finestra sopra la schermata di presentazione, che resta dietro
+    const testo = DATI.vpn ? "La VPN risulta accesa: controllala, e verifica che Raptor Hub sia acceso e collegato."
+      : "La connessione VPN è da controllare.";
+    const tasti = DATI.tailscale ? [tasto("Apri Tailscale",()=>vai("tailscale"),"giallo"), tasto("Riprova",()=>vai("riprova"))]
+      : [tasto("Riprova",()=>vai("riprova"),"giallo")];
+    main.append(lastra(el("h1","Raptor Hub non è raggiungibile"), el("p",testo), ...tasti, tasto("Cambia indirizzo",()=>vai("cambia"))));
   },
   indirizzo(){
     corpo.className = "pieno alto";
@@ -87,7 +123,7 @@ const MODI = {
       tasto("Consenti",()=>vai("permessi"),"giallo"), tasto("Non ora",()=>vai("annulla"))));
   },
   vecchio(){
-    main.append(lastra(el("h1","Aggiorna il pannello"), el("p","La Raspberry ha una versione vecchia di Raptor Hub e la vista non si adatta a questo schermo. Rotellina, Pannello completo, Manutenzione, Cerca aggiornamento."),
+    main.append(lastra(el("h1","Aggiorna il pannello"), el("p","Raptor Hub ha un pannello vecchio e la vista non si adatta a questo schermo. Rotellina, Pannello completo, Manutenzione, Cerca aggiornamento."),
       tasto("Ho capito",()=>vai("annulla"),"giallo")));
   }
 };

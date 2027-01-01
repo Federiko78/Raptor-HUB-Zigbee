@@ -2,4 +2,9 @@
 <resources>
     <string name="nome">Raptor Hub</string>
     <color name="fondo">#0b111f</color>
+    <color name="copertina">#07212a</color>
+    <style name="Avvio" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/copertina</item>
+        <item name="android:colorBackground">@color/fondo</item>
+    </style>
 </resources>

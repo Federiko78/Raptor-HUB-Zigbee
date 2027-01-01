@@ -219,10 +219,10 @@ public class AvvisiService extends Service implements Ascolto.Ospite {
             @Override public void run() {
                 String prima = situazione;
                 boolean diretta = leggi("via").equals("diretta");
-                if (stato == Ascolto.OK) situazione = diretta ? "Collegata alla Raspberry" : "Collegata al servizio ntfy";
+                if (stato == Ascolto.OK) situazione = diretta ? "Collegata a Raptor Hub" : "Collegata al servizio ntfy";
                 else if (stato == Ascolto.ACCESSO) situazione = "Apri Raptor Hub e scrivi di nuovo la password";
-                else if (stato == Ascolto.PANNELLO_VECCHIO) situazione = "Aggiorna il pannello sulla Raspberry";
-                else situazione = diretta ? "Raspberry non raggiungibile: controlla Wi-Fi e Tailscale"
+                else if (stato == Ascolto.PANNELLO_VECCHIO) situazione = "Aggiorna il pannello di Raptor Hub";
+                else situazione = diretta ? "Raptor Hub non raggiungibile: controlla la connessione VPN"
                         : "Servizio ntfy non raggiungibile: controlla internet";
                 ultimoStato = stato;
                 if (stato == Ascolto.OK && guastoDetto) { guastoDetto = false; avvisi().cancel(GUASTO); }

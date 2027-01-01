@@ -97,3 +97,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
+
+## Chakra Petch
+
+La schermata di presentazione dell'app usa il carattere **Chakra Petch** (Copyright 2018 The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch.git)), con la stessa licenza SIL Open Font License 1.1 riportata sopra; il testo completo è in `android/assets/ChakraPetch-OFL.txt`.

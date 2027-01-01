@@ -6,3 +6,7 @@
 aggiornamento/
 __pycache__/
 *.prima
+!android/versione.json
+# la chiave con cui si firma l'app non va mai pubblicata
+*.jks
+.password
