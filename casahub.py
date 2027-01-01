@@ -1334,10 +1334,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.48"
+VERSIONE = "0.2.49"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.49", [
+        ("migliorato", "Energia, in tutte le grafiche: Generale a sinistra, Fotovoltaico a destra, la casa al centro o sotto. Generale in giallo, Fotovoltaico in verde, consumo della casa in rosso."),
+        ("corretto", "Energia: non compare più «−0» al posto di zero."),
+    ]),
     ("0.2.48", [
         ("corretto", "Energia: il Raptor Hub riconosce da solo la pinza sul contatore, così l'energia che consumi in casa non risulta più mandata in rete. Se sbaglia, la cambi in «Prezzi e canali»."),
     ]),
@@ -12124,26 +12128,22 @@ PAGINA = """<!doctype html>
 .sc-flusso .fl-frase{align-self:center;margin:0 10px;padding:10px 22px;border-radius:99px;background:rgba(69,217,149,.14);color:#8ef3c6;font-size:19px;font-weight:800;text-align:center}
 .sc-flusso.stretto .fl-frase{font-size:15px;border-radius:14px}
 .sc-flusso .fl-tubo{fill:none;stroke:#3a4668;stroke-width:12;stroke-linecap:round}
-.sc-flusso .fl-punti{fill:none;stroke:#ffc857;stroke-width:12;stroke-linecap:round;stroke-dasharray:2 30;animation:sc-corri 1.6s steps(32) infinite}
-.sc-flusso .rete .fl-punti{stroke:#45d995}
-.sc-flusso .presa .fl-punti{stroke:#ff7184}
+.sc-flusso .fl-punti{fill:none;stroke:#45d995;stroke-width:12;stroke-linecap:round;stroke-dasharray:2 30;animation:sc-corri 1.6s steps(32) infinite}
+.sc-flusso .rete .fl-punti{stroke:#ffc857}
 .sc-flusso .fl-filo.fermo .fl-punti{display:none}
 @keyframes sc-corri{from{stroke-dashoffset:64}to{stroke-dashoffset:0}}
-.sc-flusso .fl-cerchio{fill:#171f36;stroke:#ffc857;stroke-width:6}
-.sc-flusso .casa .fl-cerchio{stroke:#ff7184}
-.sc-flusso .rete .fl-cerchio{stroke:#45d995}
-.sc-flusso .rete.preleva .fl-cerchio{stroke:#ff7184}
-.sc-flusso .fl-icona{fill:none;stroke:#ffc857;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
-.sc-flusso .casa .fl-icona{stroke:#ff7184}
-.sc-flusso .rete .fl-icona{stroke:#45d995}
-.sc-flusso .rete.preleva .fl-icona{stroke:#ff7184}
+.sc-flusso .fl-cerchio{fill:#171f36;stroke:#45d995;stroke-width:6}
+.sc-flusso .casa .fl-cerchio{stroke:#ff5f6d}
+.sc-flusso .rete .fl-cerchio{stroke:#ffc857}
+.sc-flusso .fl-icona{fill:none;stroke:#45d995;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+.sc-flusso .casa .fl-icona{stroke:#ff5f6d}
+.sc-flusso .rete .fl-icona{stroke:#ffc857}
 .sc-flusso .fl-valore{font-size:52px;font-weight:300;fill:#eef3fd}
-.sc-flusso .fl-nome{font-size:21px;font-weight:800;fill:#ffc857}
-.sc-flusso .casa .fl-nome{fill:#ff8c9c}
-.sc-flusso .rete .fl-nome{fill:#45d995}
-.sc-flusso .rete.preleva .fl-nome{fill:#ff8c9c}
-.sc-flusso .fl-titolo{font-size:31px;font-weight:800;fill:#ffd27a} .sc-flusso .casa .fl-titolo{fill:#ff9dab}
-.sc-flusso .rete .fl-titolo{fill:#5ee6ab} .sc-flusso .rete.preleva .fl-titolo{fill:#ff9dab}
+.sc-flusso .fl-nome{font-size:21px;font-weight:800;fill:#45d995}
+.sc-flusso .casa .fl-nome{fill:#ff8a93}
+.sc-flusso .rete .fl-nome{fill:#ffc857}
+.sc-flusso .fl-titolo{font-size:31px;font-weight:800;fill:#5ee6ab} .sc-flusso .casa .fl-titolo{fill:#ff9aa2}
+.sc-flusso .rete .fl-titolo{fill:#ffd27a}
 .sc-riparto{display:flex;flex-direction:column;gap:7px;width:100%;box-sizing:border-box;text-align:left;text-transform:none;letter-spacing:0;line-height:1.25;--rp-sole:#f6b53d;--rp-rete:#ff7184;--rp-via:#45d995}
 .sc-riparto .rp-testa{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:17px;font-weight:800}
 .sc-riparto .rp-testa strong{font-size:28px;font-weight:800;white-space:nowrap}
@@ -12158,24 +12158,23 @@ PAGINA = """<!doctype html>
 .sc-riparto .rp-voci span.via::before{background:var(--rp-via)}
 .sc-riparto .rp-voci b{font-size:19px;font-weight:800;white-space:nowrap}
 .sc-riparto .rp-voci em{font-style:normal;font-weight:700;opacity:.85}
-.sc-flusso .sc-riparto{margin:0 auto;width:auto;align-self:stretch;padding:0 20px}
-.sc-flusso .fl-pillola rect{fill:#0f1628;stroke:#ffc857;stroke-width:3}
-.sc-flusso .fl-pillola.via rect{stroke:#45d995}
-.sc-flusso .fl-pillola.rete rect{stroke:#ff7184}
+.sc-flusso .sc-riparto{margin:0 auto;width:auto;align-self:stretch;padding:0 20px;--rp-sole:#45d995;--rp-rete:#ffc857;--rp-via:#ffc857}
+.sc-flusso .fl-pillola rect{fill:#0f1628;stroke:#45d995;stroke-width:3}
+.sc-flusso .fl-pillola.rete rect{stroke:#ffc857}
 .sc-flusso .fl-pillola text{fill:#fff;font-size:28px;font-weight:800}
 .sc-flusso.stretto .sc-riparto{padding:0 10px}
-.sc-serbatoi .sc-riparto{--rp-sole:#047857;--rp-rete:#b91c5c;--rp-via:#0891b2;padding:0 4px}
+.sc-serbatoi .sc-riparto{--rp-sole:#047857;--rp-rete:#f5b800;--rp-via:#f5b800;padding:0 4px}
 .sc-serbatoi .sc-riparto .rp-testa strong{font-size:24px}
 .sc-serbatoi .sc-riparto .rp-voci{flex-direction:column}
 .sc-serbatoi.largo .sb-bolla{width:190px;height:190px}
 .sc-serbatoi.largo .sb-mezzo{gap:10px}
-.sc-contatore .ct-quadro .sc-riparto{--rp-sole:#1f7a4d;--rp-rete:#b4233c;--rp-via:#a9741a;padding:0 8px}
+.sc-contatore .ct-quadro .sc-riparto{--rp-sole:#1f7a4d;--rp-rete:#d99a00;--rp-via:#d99a00;padding:0 8px}
 .sc-contatore.largo .ct-quadro svg{width:86%;align-self:center}
-.sc-led .sc-riparto{--rp-sole:#3dff9a;--rp-rete:#38e0ff;--rp-via:#ffd166}
+.sc-led .sc-riparto{--rp-sole:#3dff9a;--rp-rete:#ffd166;--rp-via:#ffd166}
 .sc-led .sc-riparto .rp-testa{display:none}
-.sc-porcellana .sc-riparto{--rp-sole:#059669;--rp-rete:#e8590c;--rp-via:#0e7490;color:#4b5563;border-radius:24px;padding:12px 18px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff}
+.sc-porcellana .sc-riparto{--rp-sole:#059669;--rp-rete:#eab308;--rp-via:#eab308;color:#4b5563;border-radius:24px;padding:12px 18px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff}
 .sc-porcellana .sc-riparto .rp-testa strong{color:#1f2937}
-#pinze>.sc-riparto{--rp-sole:var(--verde);--rp-rete:#378add;--rp-via:#f0a62b;grid-column:1/-1;flex:1 1 100%;background:var(--card);border:1px solid var(--bordo-card);border-radius:12px;padding:14px 16px}
+#pinze>.sc-riparto{--rp-sole:var(--verde);--rp-rete:#e0a100;--rp-via:#e0a100;grid-column:1/-1;flex:1 1 100%;background:var(--card);border:1px solid var(--bordo-card);border-radius:12px;padding:14px 16px}
 :where([data-tocco][data-tema="scuro"]) #pinze>.sc-riparto{background:var(--lastra);border:1px solid rgba(150,175,235,.12);box-shadow:var(--rilievo);border-radius:22px}
 .sc .sc-rete{font-size:15px;font-weight:700;text-align:center;opacity:.85} .sc.stretto .sc-rete{font-size:13px}
 .sc-contatore .ct-diff.rete{flex-wrap:wrap}
@@ -12193,11 +12192,11 @@ PAGINA = """<!doctype html>
 .sc-flusso .fl-carta span{font-size:17px;font-weight:800;white-space:nowrap}
 .sc-flusso .fl-carta.prod{background:linear-gradient(90deg,rgba(69,217,149,.22),rgba(69,217,149,.05))}
 .sc-flusso .fl-carta.prod small{color:#7ff0bd}
-.sc-flusso .fl-carta.cons{background:linear-gradient(90deg,rgba(255,113,132,.24),rgba(255,113,132,.05))}
-.sc-flusso .fl-carta.cons small{color:#ffa3b0}
-.sc-flusso .fl-carta.diff small{color:#a8b5d2}
-.sc-flusso .fl-carta.diff strong{font-weight:800;color:#45d995}
-.sc-flusso .fl-carta.diff.meno strong{color:#ff7184}
+.sc-flusso .fl-carta.cons{background:linear-gradient(90deg,rgba(255,95,109,.26),rgba(255,95,109,.05))}
+.sc-flusso .fl-carta.cons small{color:#ffa3aa}
+.sc-flusso .fl-carta.diff{background:linear-gradient(90deg,rgba(255,200,87,.22),rgba(255,200,87,.05))}
+.sc-flusso .fl-carta.diff small{color:#ffd27a}
+.sc-flusso .fl-carta.diff strong{font-weight:800;color:#ffd27a}
 .sc-flusso .fl-mini{border-radius:18px;background:#182238;padding:6px 14px;display:flex;flex-direction:column;justify-content:space-between;color:#cdd6ea;min-height:0}
 .sc-flusso.largo .fl-mini{flex:1;overflow:hidden}
 .sc-flusso.largo .fl-mini svg{max-height:112px}
@@ -12226,25 +12225,32 @@ PAGINA = """<!doctype html>
 .sc-serbatoi.stretto .sb-tank{flex:1 1 0;height:330px;order:1;border-radius:24px}
 .sc-serbatoi .sb-cima{position:absolute;left:0;right:0;top:18px;text-align:center;z-index:2}
 .sc-serbatoi .sb-cima b{display:block;font-size:22px;color:#047857}
-.sc-serbatoi .cons .sb-cima b{color:#b91c5c}
+.sc-serbatoi .cons .sb-cima b{color:#c62828}
+.sc-serbatoi .rete .sb-cima b{color:#8a5a00}
 .sc-serbatoi .sb-cima span{font-size:17px;color:#4a5266}
 .sc-serbatoi .sb-num{position:absolute;left:0;right:0;bottom:30px;text-align:center;color:#047857;z-index:2;transition:bottom 1.2s ease,color .6s}
 .sc-serbatoi .sb-num strong{display:block;font-size:104px;line-height:1}
 .sc-serbatoi .sb-num span{font-size:23px;font-weight:800}
 .sc-serbatoi.stretto .sb-num strong{font-size:54px}
 .sc-serbatoi.stretto .sb-num span{font-size:15px}
-.sc-serbatoi .cons .sb-num{color:#b91c5c}
+.sc-serbatoi .cons .sb-num{color:#c62828}
+.sc-serbatoi .rete .sb-num{color:#8a5a00}
 .sc-serbatoi .sb-tank .sb-num.dentro{color:#fff}
+.sc-serbatoi .sb-tank.rete .sb-num.dentro{color:#3d2800}
 .sc-serbatoi .sb-liquido{position:absolute;left:0;right:0;bottom:0;height:0;background:#047857;transition:height 1.2s ease}
-.sc-serbatoi .cons .sb-liquido{background:#b91c5c}
+.sc-serbatoi .cons .sb-liquido{background:#c62828}
+.sc-serbatoi .rete .sb-liquido{background:#f5b800}
 .sc-serbatoi .sb-onda{position:absolute;left:0;width:200%;height:30px;bottom:100%;margin-bottom:-1px;animation:sc-onda 7s linear infinite}
 .sc-serbatoi .sb-onda svg{display:block;width:100%;height:100%;fill:#047857}
 .sc-serbatoi .sb-onda.dietro{margin-bottom:9px;animation-duration:11s}
 .sc-serbatoi .sb-onda.dietro::after{content:"";position:absolute;left:0;right:0;top:calc(100% - 1px);height:11px;background:#6ee7b7}
-.sc-serbatoi .cons .sb-onda.dietro::after{background:#fda4c0}
+.sc-serbatoi .cons .sb-onda.dietro::after{background:#fca5a5}
+.sc-serbatoi .rete .sb-onda.dietro::after{background:#fde68a}
 .sc-serbatoi .sb-onda.dietro svg{fill:#6ee7b7}
-.sc-serbatoi .cons .sb-onda svg{fill:#b91c5c}
-.sc-serbatoi .cons .sb-onda.dietro svg{fill:#fda4c0}
+.sc-serbatoi .cons .sb-onda svg{fill:#c62828}
+.sc-serbatoi .cons .sb-onda.dietro svg{fill:#fca5a5}
+.sc-serbatoi .rete .sb-onda svg{fill:#f5b800}
+.sc-serbatoi .rete .sb-onda.dietro svg{fill:#fde68a}
 @keyframes sc-onda{to{transform:translateX(-50%)}}
 .sc-serbatoi .sb-bolle{position:absolute;bottom:4px;width:14px;height:14px;border-radius:50%;background:rgba(255,255,255,.45);animation:sc-bolla 4.5s ease-in infinite;opacity:0}
 .sc-serbatoi .sb-bolle.b0{left:18%}
@@ -12258,13 +12264,17 @@ PAGINA = """<!doctype html>
 .sc-serbatoi .sb-bolla strong{font-size:52px;color:#047857;line-height:1.15;white-space:nowrap}
 .sc-serbatoi .sb-bolla span{font-size:17px;font-weight:800}
 .sc-serbatoi .sb-bolla.meno{border-color:#fecdd9}
-.sc-serbatoi .sb-bolla.meno strong{color:#b91c5c}
+.sc-serbatoi .sb-bolla.meno strong{color:#c62828}
+.sc-serbatoi .sb-bolla.casa{border-color:#fecaca}
+.sc-serbatoi .sb-bolla.casa strong{color:#c62828}
 .sc-serbatoi .sb-frase{padding:10px 18px;border-radius:18px;background:#d1fae5;color:#065f46;font-size:17px;font-weight:800;text-align:center}
-.sc-serbatoi .sb-frase.meno{background:#fde4ec;color:#9d174d}
-.sc-serbatoi .sb-tab{width:100%;display:grid;grid-template-columns:1fr auto auto;gap:5px 18px;border-radius:22px;background:#fff;padding:12px 18px;font-size:16px;color:#4a5266}
-.sc-serbatoi .sb-tab b{text-align:right}
+.sc-serbatoi .sb-frase.meno{background:#fee2e2;color:#991b1b}
+.sc-serbatoi .sb-tab{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:5px 10px;border-radius:22px;background:#fff;padding:12px 14px;font-size:15px;color:#4a5266}
+.sc-serbatoi .sb-tab>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+.sc-serbatoi .sb-tab>*:not(.n){text-align:left}
 .sc-serbatoi .sb-tab b.prod{color:#047857}
-.sc-serbatoi .sb-tab b.cons{color:#b91c5c}
+.sc-serbatoi .sb-tab b.cons{color:#c62828}
+.sc-serbatoi .sb-tab b.rete{color:#8a5a00}
 
 /* 3. contatore */
 .en-s-contatore,.sc-contatore{background:radial-gradient(120% 100% at 30% 0%,#2b241c,#0e0c0a 70%);color:#f6ecd9}
@@ -12311,6 +12321,9 @@ PAGINA = """<!doctype html>
 .sc-contatore .ct-diff{border-radius:20px;background:#1d1914;border:1px solid #4a3f2e;padding:12px 18px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:18px;color:#cdbb98}
 .sc-contatore .ct-diff strong{font-size:32px;font-weight:800;color:#7fdca8;white-space:nowrap}
 .sc-contatore .ct-diff.meno strong{color:#ff9aa9}
+.sc-contatore .ct-diff.rete{border-color:#8a6a1c}
+.sc-contatore .ct-diff.rete b{color:#ffd166}
+.sc-contatore .ct-diff.rete strong{color:#ffd166}
 
 /* 4. colonne di luce */
 .en-s-led,.sc-led{background:#000;color:#fff}
@@ -12328,6 +12341,7 @@ PAGINA = """<!doctype html>
 .sc-led .ld-num{min-width:0;text-align:center}
 .sc-led .ld-num:first-child{text-align:left}
 .sc-led .ld-num:last-child{text-align:right}
+.sc-led .ld-numeri .ld-num:not(:first-child):not(:last-child){text-align:center}
 .sc-led .ld-num small{font-size:17px}
 .sc-led .ld-num strong{font-size:88px;line-height:1;white-space:nowrap}
 .sc-led .ld-num span{font-size:28px;margin-left:6px}
@@ -12336,15 +12350,18 @@ PAGINA = """<!doctype html>
 .sc-led.stretto .ld-num span{font-size:16px;margin-left:3px}
 .sc-led .ld-num.prod small{color:#3dff9a}
 .sc-led .ld-num.prod strong{text-shadow:0 0 30px rgba(61,255,154,.7)}
-.sc-led .ld-num.cons small{color:#ff4d8d}
-.sc-led .ld-num.cons strong{text-shadow:0 0 30px rgba(255,77,141,.7)}
-.sc-led .ld-num.resto{color:#8ff0ff}
+.sc-led .ld-num.cons small{color:#ff5360}
+.sc-led .ld-num.cons strong{text-shadow:0 0 30px rgba(255,60,75,.85)}
+.sc-led .ld-num.resto{color:#ffd166}
 .sc-led .ld-num.resto strong{font-size:58px;font-weight:800}
 .sc-led.stretto .ld-num.resto strong{font-size:30px}
-.sc-led .ld-num.resto.meno{color:#ff9ec0}
+.sc-led.contatore .ld-num.prod strong{font-size:68px}
+.sc-led.contatore.stretto .ld-num.prod strong{font-size:32px}
+.sc-led.contatore .ld-num.resto strong{font-size:68px;font-weight:300;text-shadow:0 0 30px rgba(255,209,102,.7)}
+.sc-led.contatore.stretto .ld-num.resto strong{font-size:32px}
 .sc-led .sc-grafico{color:#9aa3b5}
 .sc-led .sc-tratto.prod,.sc-led .sc-alone.prod{stroke:#3dff9a}
-.sc-led .sc-tratto.cons,.sc-led .sc-alone.cons{stroke:#ff4d8d}
+.sc-led .sc-tratto.cons,.sc-led .sc-alone.cons{stroke:#ff4150}
 .sc-led .sc-tratto.spento{stroke:#1b2130}
 .sc-led .sc-tratto.sc-ora{animation:sc-pulsa 1.4s steps(6) infinite}
 .sc-led .sc-dettaglio{color:#c6ccda;min-height:20px}
@@ -12356,12 +12373,12 @@ PAGINA = """<!doctype html>
 .sc-led .ld-box strong{font-size:34px;white-space:nowrap}
 .sc-led .ld-box.prod{border-color:#14633f;background:#04170e}
 .sc-led .ld-box.prod small{color:#3dff9a}
-.sc-led .ld-box.cons{border-color:#6e1f3d;background:#1a060d}
-.sc-led .ld-box.cons small{color:#ff4d8d}
-.sc-led .ld-box.resto{border-color:#155a68;background:#03161b}
-.sc-led .ld-box.resto small,.sc-led .ld-box.resto strong{color:#8ff0ff}
+.sc-led .ld-box.cons{border-color:#6e1f27;background:#1a0608}
+.sc-led .ld-box.cons small{color:#ff5360}
+.sc-led .ld-box.resto{border-color:#6b5317;background:#171103}
+.sc-led .ld-box.resto small,.sc-led .ld-box.resto strong{color:#ffd166}
 .sc-led .ld-box.resto strong{font-weight:800}
-.sc-led .ld-box.resto.meno strong{color:#ff9ec0}
+
 
 /* 5. porcellana */
 .en-s-porcellana,.sc-porcellana{background:#eef1f5;color:#1f2937}
@@ -12375,16 +12392,19 @@ PAGINA = """<!doctype html>
 .sc-porcellana .pc-pista,.sc-porcellana .pc-arco{fill:none;stroke-width:18;stroke-linecap:round}
 .sc-porcellana .pc-pista{stroke:#d8dee8}
 .sc-porcellana .pc-arco{stroke:#059669;transition:stroke-dasharray 1.2s ease}
-.sc-porcellana .cons .pc-arco{stroke:#e8590c}
+.sc-porcellana .cons .pc-arco{stroke:#dc2626}
+.sc-porcellana .rete .pc-arco{stroke:#eab308}
+.sc-porcellana .rete .pc-nome{fill:#8a5a00}
+.sc-porcellana.tre .pc-quad{width:32%}
 .sc-porcellana .pc-valore{font-size:60px;font-weight:300;fill:#1f2937}
 .sc-porcellana .pc-unita{font-size:18px;fill:#4b5563}
 .sc-porcellana .pc-nome{font-size:21px;font-weight:800;fill:#047857}
-.sc-porcellana .cons .pc-nome{fill:#b23f07}
+.sc-porcellana .cons .pc-nome{fill:#b91c1c}
 .sc-porcellana .pc-resto{display:flex;justify-content:space-between;align-items:center;gap:10px;border-radius:26px;padding:12px 24px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff;color:#4b5563}
 .sc-porcellana .pc-resto b{display:block;font-size:18px}
 .sc-porcellana .pc-resto span{font-size:15px}
 .sc-porcellana .pc-resto strong{font-size:50px;color:#047857;white-space:nowrap}
-.sc-porcellana .pc-resto.meno strong{color:#b23f07}
+.sc-porcellana .pc-resto.meno strong{color:#b91c1c}
 .sc-porcellana.stretto .pc-resto strong{font-size:32px}
 .sc-porcellana .pc-boxes{display:flex;gap:12px}
 .sc-porcellana.largo .pc-boxes{flex:1;min-height:0}
@@ -12400,9 +12420,10 @@ PAGINA = """<!doctype html>
 .sc-porcellana.stretto .sc-periodi{gap:6px}
 .sc-porcellana.stretto .sc-periodi .sc-b{font-size:14px;padding:0 2px}
 .sc-porcellana .pc-box.prod small{color:#047857}
-.sc-porcellana .pc-box.cons small{color:#b23f07}
+.sc-porcellana .pc-box.cons small{color:#b91c1c}
 .sc-porcellana .pc-box.diff strong{color:#047857}
-.sc-porcellana .pc-box.diff.meno strong{color:#b23f07}
+.sc-porcellana .pc-box.diff.meno strong{color:#b91c1c}
+.sc-porcellana .pc-box.diff.rete small,.sc-porcellana .pc-box.diff.rete strong{color:#8a5a00}
 .sc-porcellana .pc-destra{display:flex;flex-direction:column;justify-content:space-between;gap:10px;border-radius:28px;padding:16px 20px;box-shadow:6px 6px 16px #cbd2dc,-5px -5px 14px #fff;min-width:0}
 .sc-porcellana.largo .pc-destra{flex:1}
 .sc-porcellana .sc-periodi{gap:10px}
@@ -12410,17 +12431,17 @@ PAGINA = """<!doctype html>
 .sc-porcellana .sc-b.att{background:#2f3b52;color:#fff}
 .sc-porcellana .pc-legenda{display:flex;gap:18px;font-size:15px}
 .sc-porcellana .pc-legenda .prod{color:#047857}
-.sc-porcellana .pc-legenda .cons{color:#b23f07}
+.sc-porcellana .pc-legenda .cons{color:#b91c1c}
 .sc-porcellana .sc-grafico{color:#4b5563}
 .sc-porcellana .sc-pieno.prod{fill:#059669}
-.sc-porcellana .sc-pieno.cons{fill:#e8590c}
+.sc-porcellana .sc-pieno.cons{fill:#dc2626}
 
 /* i nomi delle pinze, sotto la scena */
 #en-nomi{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:10px 0}
 .en-nome-pinza{display:flex;align-items:center;gap:8px;border:1px solid var(--bordo-card);background:var(--card);border-radius:12px;padding:6px 8px 6px 12px;font-size:14px}
 .en-nome-pinza i{width:10px;height:10px;border-radius:50%;background:var(--rosso)}
-.en-nome-pinza.fv i{background:var(--verde)} .en-nome-pinza.rete i{background:#378add}
-.en-pinza.rete{border-left:6px solid #378add} .en-tab.scambio,.en-tab.scambio.senza{grid-template-columns:minmax(0,1fr) auto auto}
+.en-nome-pinza.fv i{background:var(--verde)} .en-nome-pinza.rete i{background:#e0a100}
+.en-pinza.rete{border-left:6px solid #e0a100} .en-num.rete{color:#c68a00} .en-tab.scambio,.en-tab.scambio.senza{grid-template-columns:minmax(0,1fr) auto auto}
 html[data-tocco] #en-nomi.solo-nomi{display:none}
 html[data-tocco] .en-nome-pinza{padding:8px 14px}
 html[data-tocco] #en-scena{border-radius:20px}
@@ -17609,9 +17630,11 @@ function modelloEnergia(j, vista){
   const ora = vista.indietro ? null : per==="giorno" ? adesso.getHours() : per==="settimana" ? (adesso.getDay()+6)%7
     : per==="mese" ? adesso.getDate()-1 : adesso.getMonth();
   const totali = {};
-  for(const [k] of PERIODI) totali[k] = {c: somma(voci.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(voci.filter(x=>x.fv).map(x=>x.totali[k]))};
+  for(const [k] of PERIODI) totali[k] = {c: somma(voci.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(voci.filter(x=>x.fv).map(x=>x.totali[k])),
+    r: rete && rete.totali ? rete.totali[k].prel : 0};
   // con la pinza sul contatore gli euro contano su quello che passa dalla rete, non su tutta la casa
-  return {usa, fv, rete, wc, wp, netto, kc, kp, prel, imm, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
+  const wr = !rete ? null : rete.muto || rete.watt===null || rete.watt===undefined ? null : rete.watt;
+  return {usa, fv, rete, wc, wp, wr, netto, kc, kp, prel, imm, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
     nSole: nomeDi(voci.filter(c=>c.fv), "Fotovoltaico"), nCasa: nomeDi(voci.filter(c=>!c.fv), "Casa"), nRete: rete ? nomeDi([rete], "Rete") : "Rete",
     verso: netto===null ? null : netto>=PARI ? "immette" : netto<=-PARI ? "preleva" : "pari",
     colonne: gruppi(j, d, "sopra"), prezzo: rete ? null : j.prezzo, prezzo_fv: rete ? null : j.prezzo_fv,
@@ -17633,7 +17656,7 @@ function fraseAdesso(m){
 }
 // quando qualcosa non va la frase cambia colore
 const daGuardare = m => (m.usa && (m.wc===null || m.wc<0)) || (m.fv && m.wp===null);
-const euroDiff = m => m.euro===null ? "" : (m.euro>=0?"+":"−")+inEuro(Math.abs(m.euro));
+const euroDiff = m => m.euro===null ? "" : (Math.abs(m.euro)<0.005 ? "" : m.euro>0?"+":"−")+inEuro(Math.abs(m.euro));
 
 // adesso: quanto usa la casa, quanto viene dal fotovoltaico, quanto dalla rete e quanto ci va
 function parti(m){
@@ -17748,39 +17771,41 @@ function scenaFlusso(largo, finta){
     metti(g, sv("stop",{offset:0, "stop-color":colore, "stop-opacity":forza}), sv("stop",{offset:1, "stop-color":colore, "stop-opacity":0}));
     defs.append(g);
   };
-  alone("s","#ffc857",.5); alone("c","#ff7184",.42); alone("r","#45d995",.42);
+  alone("s","#45d995",.46); alone("c","#ff5f6d",.46); alone("r","#ffc857",.46);
   svg.append(defs);
   const filo = (d, classe) => {
     const g = sv("g",{class:"fl-filo "+classe});
     metti(g, sv("path",{d, class:"fl-tubo"}), sv("path",{d, class:"fl-punti"}));
     svg.append(g); return g;
   };
-  const sc = filo("M356 168C250 212 190 260 178 320","sole"), sr = filo("M492 168C598 212 658 260 670 320","rete"), rc = filo("M568 424L280 424","presa");
-  const icone = {sole:"M424 66v5M424 105v5M402 88h5M441 88h5M409 73l3 3M436 100l3 3M439 73l-3 3M412 100l-3 3",
-    casa:"M155 366l21-18 21 18M161 362v22h30v-22", rete:"M660 384l12-38 12 38M664 372h16M656 356h32M652 348h40"};
+  // dal fotovoltaico (destra) alla casa (in alto), dal contatore (sinistra) alla casa, dal fotovoltaico al contatore
+  const sc = filo("M670 320C658 260 598 212 492 168","sole"), sr = filo("M178 320C190 260 250 212 356 168","rete"), rc = filo("M568 424L280 424","via");
+  const diretto = filo("M280 424L568 424","rete");          // senza fotovoltaico la casa sta di fronte al contatore
+  const icone = {sole:"M672 358v5M672 397v5M650 380h5M689 380h5M657 365l3 3M684 392l3 3M687 365l-3 3M660 392l-3 3",
+    casa:"M403 76l21-18 21 18M409 72v22h30v-22", rete:"M164 384l12-38 12 38M168 372h16M160 356h32M156 348h40"};
   const nodo = (classe, x, y, sfumatura, icona) => {
     const g = sv("g",{class:"fl-nodo "+classe}), valore = sv("text",{x, y:y+36, "text-anchor":"middle", class:"fl-valore"}), nome = sv("text",{x, y:y+68, "text-anchor":"middle", class:"fl-nome"});
     const alon = sv("circle",{cx:x, cy:y, r:158, fill:"url(#"+n+sfumatura+")", class:"fl-alone"});
     metti(g, alon, sv("circle",{cx:x, cy:y, r:104, class:"fl-cerchio"}), sv("path",{d:icona, class:"fl-icona"}));
-    if(classe==="sole") g.append(sv("circle",{cx:424, cy:88, r:11, class:"fl-icona"}));
+    if(classe==="sole") g.append(sv("circle",{cx:672, cy:380, r:11, class:"fl-icona"}));
     const titolo = sv("text",{x, y:y+142, "text-anchor":"middle", class:"fl-titolo"});
     metti(g, valore, nome, titolo); svg.append(g);
     return {g, valore, nome, titolo, alon};
   };
-  const sole = nodo("sole",424,130,"s",icone.sole), casa = nodo("casa",176,420,"c",icone.casa), rete = nodo("rete",672,420,"r",icone.rete);
+  const casa = nodo("casa",424,130,"c",icone.casa), rete = nodo("rete",176,420,"r",icone.rete), sole = nodo("sole",672,420,"s",icone.sole);
   const pillola = (x, y, classe) => {
     const g = sv("g",{class:"fl-pillola "+classe}), t = sv("text",{x, y:y+10, "text-anchor":"middle"});
     metti(g, sv("rect",{x:x-70, y:y-23, width:140, height:46, rx:23}), t); svg.append(g);
     return (w, si) => {vedi(g, si && w>=PARI); scritto(t, nW(w)+" W")};
   };
-  const q1 = pillola(212,244,"sole"), q2 = pillola(636,244,"via"), q3 = pillola(424,424,"rete"), rip = riparto();
+  const q1 = pillola(636,244,"sole"), q2 = pillola(424,424,"via"), q3 = pillola(212,244,"rete"), rip = riparto();
   metti(quadro, svg, frase, rip.box);
   const lato = el("div","","fl-lato");
   const carta = classe => {const c = el("div","","fl-carta "+classe), t = el("small"), riga = el("div"), v = el("strong"), e = el("span"); metti(riga, v, e); metti(c, t, riga); return {c, t, v, e}};
   const prod = carta("prod"), cons = carta("cons"), diff = carta("diff");
   const mini = el("div","","fl-mini"), titoloMini = el("small"), graf = colonneEnergia("punti", 324, 140);
   metti(mini, titoloMini, graf.box, graf.det);
-  metti(lato, ctl.periodi, ctl.giro, prod.c, cons.c, diff.c, mini);
+  metti(lato, ctl.periodi, ctl.giro, cons.c, diff.c, prod.c, mini);
   metti(radice, quadro, lato);
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m); graf.aggiorna(m); scritto(titoloMini, passoPassi[m.periodo]);
@@ -17792,12 +17817,12 @@ function scenaFlusso(largo, finta){
     scritto(rete.valore, nW(inRete));
     scritto(rete.nome, doppio && m.verso==="pari" ? "W in pari" : prelievo && m.usa ? "W prelevati" : "W immessi");
     scritto(rete.titolo, corto(m.nRete,18));
-    rete.g.classList.toggle("preleva", prelievo && m.usa);
-    rete.alon.setAttribute("fill","url(#"+n+(prelievo && m.usa ? "c" : "r")+")");
     const corre = (f, c_e, si) => {vedi(f, c_e); f.classList.toggle("fermo", !si)};
     corre(sc, doppio, m.wp>PARI && m.wc>PARI);
-    corre(sr, m.fv && (!m.usa || !prelievo), m.usa ? m.verso==="immette" : m.wp>PARI);
-    corre(rc, m.usa && prelievo, m.fv ? m.verso==="preleva" : m.wc>PARI);
+    corre(sr, doppio, m.verso==="preleva");
+    corre(rc, m.fv && (!m.usa || !prelievo), m.usa ? m.verso==="immette" : m.wp>PARI);
+    corre(diretto, !m.fv, m.wc>PARI);
+    casa.g.setAttribute("transform", m.fv ? "" : "translate(248 290)");
     scritto(frase, fraseAdesso(m)); frase.classList.toggle("guarda", daGuardare(m));
     const p = parti(m); vedi(frase, !rip.aggiorna(m));
     q1(p ? p.sole : 0, !!p); q2(p ? p.via : 0, !!p); q3(p ? p.rete : 0, !!p);
@@ -17833,8 +17858,8 @@ function scenaSerbatoi(largo, finta){
     metti(liquido, onda("dietro"), onda("davanti"));
     for(const k of [0,1,2]) liquido.append(el("i","","sb-bolle b"+k));
     metti(c, metti(el("div","","sb-cima"), nome, adesso), liquido, numero);
-    return {c, metti(titolo, watt, kwh, soldi, quanto){
-      scritto(nome, titolo); scritto(adesso, "adesso "+nW(watt)+" W");
+    return {c, metti(titolo, watt, kwh, soldi, quanto, testo){
+      scritto(nome, titolo); scritto(adesso, testo || "adesso "+nW(watt)+" W");
       scritto(v, nK(kwh)); scritto(s, "kWh"+(soldi ? ", "+soldi : ""));
       const alta = c.clientHeight || (largo?520:330), pieno = alta*(kwh>0 ? .08+.64*quanto : .03), blocco = numero.offsetHeight || (largo?135:75);
       const dentro = pieno>=blocco+24;
@@ -17843,34 +17868,48 @@ function scenaSerbatoi(largo, finta){
       numero.style.bottom = (dentro ? Math.max(12, Math.min((pieno-blocco)/2, largo?40:22)) : pieno+(largo?44:34)).toFixed(0)+"px";
     }};
   };
-  const prod = serbatoio("prod"), cons = serbatoio("cons");
+  const prod = serbatoio("prod"), cons = serbatoio("cons"), gen = serbatoio("rete"), corpo = el("div","","sb-corpo");
+  let disposti = "";
   const mezzo = el("div","","sb-mezzo"), bolla = el("div","","sb-bolla"), bv = el("strong"), frase = el("div","","sb-frase"), tabella = el("div","","sb-tab");
   const bt = el("small"), rigaRete = el("div","","sc-rete");
   metti(bolla, bt, bv, el("span","kWh"));
   const rip = riparto();
   metti(mezzo, rip.box, bolla, frase, rigaRete, tabella);
-  metti(radice, testa, metti(el("div","","sb-corpo"), prod.c, mezzo, cons.c));
+  metti(corpo, cons.c, mezzo, prod.c);
+  metti(radice, testa, corpo);
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m);
-    const piu = Math.max(0.001, m.kp, m.kc);
-    vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(bolla, m.fv && m.usa); radice.classList.toggle("uno", !(m.fv && m.usa));
+    const piu = Math.max(0.001, m.kp, m.kc, m.rete ? m.prel : 0);
+    // con il contatore e il fotovoltaico la casa sta in mezzo; senza contatore in mezzo c'e la differenza
+    const centro = !!m.rete && m.fv && m.usa, modo = centro ? "centro" : m.rete ? "rete" : "due";
+    if(disposti!==modo){
+      disposti = modo;
+      corpo.replaceChildren(...(centro ? [gen.c, mezzo, prod.c] : m.rete ? [gen.c, mezzo, cons.c, prod.c] : [cons.c, mezzo, prod.c]));
+    }
+    vedi(gen.c, !!m.rete); vedi(prod.c, m.fv); vedi(cons.c, m.usa && !centro);
+    vedi(bolla, m.fv && m.usa); radice.classList.toggle("uno", !(m.fv && m.usa));
     prod.metti(corto(m.nSole,16), m.wp, m.kp, m.rete ? "" : m.euroProd, m.kp/piu);
     cons.metti(corto(m.nCasa,16), m.wc, m.kc, m.rete ? "" : m.euroCons, m.kc/piu);
-    const meno = m.rete ? m.prel>m.imm : m.kp<m.kc;
-    scritto(bt, m.rete ? corto(m.nRete,12)+", saldo" : "Differenza");
-    scritto(bv, conSegno(m.rete ? m.imm-m.prel : m.kp-m.kc)); bolla.classList.toggle("meno", meno);
+    if(m.rete) gen.metti(corto(m.nRete,16), m.wr, m.prel, m.imm>=0.05 ? "presi, dati "+nK(m.imm) : "presi", m.prel/piu,
+      m.wr===null ? "non risponde" : "adesso "+scambioW(m.wr));
+    const meno = !centro && (m.rete ? m.prel>m.imm : m.kp<m.kc);
+    bolla.classList.toggle("casa", centro);
+    scritto(bt, centro ? corto(m.nCasa,12)+" "+m.quando : m.rete ? corto(m.nRete,12)+", saldo" : "Differenza");
+    scritto(bv, centro ? nK(m.kc) : conSegno(m.rete ? m.imm-m.prel : m.kp-m.kc)); bolla.classList.toggle("meno", meno);
     scritto(frase, m.rete ? fraseAdesso(m) : m.fv && m.usa ? (m.kp>=m.kc ? "Hai prodotto più del consumo" : "Hai consumato più del prodotto")+(euroDiff(m) ? ", "+euroDiff(m) : "") : fraseAdesso(m));
     frase.classList.toggle("meno", m.rete ? m.verso==="preleva" : m.fv && m.kp<m.kc); frase.classList.toggle("guarda", daGuardare(m));
     vedi(frase, !rip.aggiorna(m));
     vedi(rigaRete, !!m.rete);
     if(m.rete) scritto(rigaRete, m.quando[0].toUpperCase()+m.quando.slice(1)+": prelevati "+nK(m.prel)+" kWh, immessi "+nK(m.imm)+" kWh"+(euroDiff(m) ? ", "+euroDiff(m) : ""));
-    const righe = [["kWh", m.fv ? corto(m.nSole,13) : null, m.usa ? corto(m.nCasa,13) : null]];
-    for(const [k,nome] of PERIODI) if(k!=="giorno") righe.push([nome, m.fv ? nK(m.totali[k].p) : null, m.usa ? nK(m.totali[k].c) : null]);
+    // una riga per ciascuno, sempre in ordine: contatore, casa, fotovoltaico
+    const colonne = [m.rete ? ["rete", corto(m.nRete,10), k=>m.totali[k].r] : null, m.usa ? ["cons", corto(m.nCasa,13), k=>m.totali[k].c] : null,
+      m.fv ? ["prod", corto(m.nSole,13), k=>m.totali[k].p] : null].filter(Boolean);
+    const periodi = PERIODI.filter(([k])=>k!=="giorno");
+    const righe = [["", "kWh", ...periodi.map(x=>x[1])], ...colonne.map(([classe, nome, quanto])=>[classe, nome, ...periodi.map(([k])=>nK(quanto(k)))])];
     const impronta = JSON.stringify(righe);
     if(tabella.dataset.impronta!==impronta){
       tabella.dataset.impronta = impronta;
-      tabella.style.gridTemplateColumns = "1fr"+" auto".repeat((m.fv?1:0)+(m.usa?1:0));
-      tabella.replaceChildren(...righe.flatMap(([a,p,c])=>[el("span",a), ...(p===null?[]:[el("b",p,"prod")]), ...(c===null?[]:[el("b",c,"cons")])]));
+      tabella.replaceChildren(...righe.flatMap(([classe,a,...valori])=>[el(classe?"b":"span",a,classe), ...valori.map(v=>el(classe?"b":"span",v,classe+" n"))]));
     }
   }};
 }
@@ -17907,7 +17946,8 @@ function scenaContatore(largo, finta){
   };
   const prod = rulli("prod"), cons = rulli("cons"), diff = el("div","","ct-diff"), dv = el("strong"), dt = el("b");
   metti(diff, dt, dv);
-  metti(lato, ctl.periodi, ctl.giro, prod.c, cons.c, diff);
+  let disposti = null;
+  metti(lato, ctl.periodi, ctl.giro, cons.c, prod.c, diff);
   metti(radice, quadro, lato);
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m);
@@ -17920,7 +17960,7 @@ function scenaContatore(largo, finta){
     lancetta.style.transform = "rotate("+gradi.toFixed(1)+"deg)";
     sinistra.classList.toggle("via", doppio); destra.classList.toggle("dai", doppio);
     vedi(prelevi, doppio); vedi(cedi, doppio);
-    scritto(grande, valore===null ? "— W" : (doppio && valore>0 ? "+" : doppio && valore<0 ? "−" : "")+nW(Math.abs(valore))+" W");
+    scritto(grande, valore===null ? "— W" : (doppio && !m.rete && valore>0 ? "+" : doppio && !m.rete && valore<0 ? "−" : "")+nW(Math.abs(valore))+" W");
     const scambio = {immette:"immetti in rete", preleva:"prelevi dalla rete", pari:"quasi in pari"}[m.verso];
     const diviso = rip.aggiorna(m);
     scritto(sotto, doppio ? (valore===null ? fraseAdesso(m) : m.nRete+": "+scambio+(diviso ? "" : ". "+m.nSole+" "+nW(m.wp)+" W, "+m.nCasa+" "+nW(m.wc)+" W"))
@@ -17928,6 +17968,10 @@ function scenaContatore(largo, finta){
     vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff, !!m.rete || doppio);
     prod.metti(m.nSole+" "+m.quando+", kWh", m.kp, m.rete ? "" : m.euroProd ? "valgono "+m.euroProd : "");
     cons.metti(m.nCasa+" "+m.quando+", kWh", m.kc, m.rete ? "" : m.euroCons ? "costano "+m.euroCons : "");
+    if(disposti!==!!m.rete){
+      disposti = !!m.rete;
+      lato.append(...(disposti ? [diff, prod.c, cons.c] : [cons.c, prod.c, diff]));
+    }
     scritto(dt, m.rete ? m.nRete+" "+m.quando : "Differenza");
     scritto(dv, m.rete ? "presi "+nK(m.prel)+", dati "+nK(m.imm)+" kWh" : conSegno(m.kp-m.kc)+" kWh");
     diff.classList.toggle("rete", !!m.rete); diff.classList.toggle("meno", m.rete ? m.prel>m.imm : m.kp<m.kc);
@@ -17943,16 +17987,24 @@ function scenaLed(largo, finta){
   const graf = colonneEnergia("led", largo?1224:400, largo?220:250), rip = riparto();
   const casella = classe => {const c = el("div","","ld-box "+classe), t = el("small"), s = el("span"), v = el("strong"); metti(c, metti(el("div"), t, s), v); return {c, t, s, v}};
   const prod = casella("prod"), cons = casella("cons"), diff = casella("resto");
-  metti(radice, testa, metti(el("div","","ld-numeri"), sole.c, resto.c, casa.c), rip.box, graf.box, graf.det, metti(el("div","","ld-boxes"), prod.c, cons.c, diff.c));
+  const numeri = metti(el("div","","ld-numeri"), casa.c, resto.c, sole.c), boxes = metti(el("div","","ld-boxes"), cons.c, prod.c, diff.c);
+  let disposti = null;
+  metti(radice, testa, numeri, rip.box, graf.box, graf.det, boxes);
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m); graf.aggiorna(m);
-    vedi(sole.c, m.fv); vedi(casa.c, m.usa); vedi(resto.c, m.fv && m.usa);
+    if(disposti!==!!m.rete){
+      disposti = !!m.rete; radice.classList.toggle("contatore", disposti);
+      numeri.append(...(disposti ? [resto.c, casa.c, sole.c] : [casa.c, resto.c, sole.c]));
+      boxes.append(...(disposti ? [diff.c, cons.c, prod.c] : [cons.c, prod.c, diff.c]));
+    }
+    vedi(sole.c, m.fv); vedi(casa.c, m.usa); vedi(resto.c, !!m.rete || (m.fv && m.usa));
     rip.aggiorna(m);
     scritto(sole.t, m.nSole+" adesso"); scritto(sole.v, nW(m.wp));
     scritto(casa.t, m.nCasa+" adesso"); scritto(casa.v, nW(m.wc));
     scritto(resto.t, m.rete ? m.nRete+(m.verso==="preleva" ? ": dalla rete" : m.verso==="immette" ? ": in rete" : ": in pari")
       : m.netto!==null && m.netto<0 ? "Dalla rete" : "Avanzano");
-    scritto(resto.v, nW(m.netto===null ? null : Math.abs(m.netto)));
+    const scambio = m.rete ? m.wr : m.netto;
+    scritto(resto.v, nW(scambio===null ? null : Math.abs(scambio)));
     resto.c.classList.toggle("meno", m.netto!==null && m.netto<=(m.rete ? -PARI : -1));
     vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, !!m.rete || (m.fv && m.usa));
     scritto(prod.t, m.nSole+" "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.s, m.rete ? "" : m.euroProd);
@@ -17985,22 +18037,35 @@ function scenaPorcellana(largo, finta){
       arco.style.strokeDasharray = (537*q).toFixed(1)+" 716"; arco.style.opacity = q>0.004 ? 1 : 0;
     }};
   };
-  const sole = quadrante("prod","Sole"), casa = quadrante("cons","Casa");
+  const sole = quadrante("prod","Sole"), casa = quadrante("cons","Casa"), gen = quadrante("rete","Rete");
   const resto = el("div","","pc-resto"), rt = el("b"), rs = el("span"), rv = el("strong");
   metti(resto, metti(el("div"), rt, rs), rv);
   const casella = classe => {const c = el("div","","pc-box "+classe), t = el("small"), v = el("strong"), s = el("span"); metti(c, t, v, s); return {c, t, v, s}};
   const prod = casella("prod"), cons = casella("cons"), diff = casella("diff");
   const rip = riparto();
-  const sinistra = metti(el("div","","pc-sinistra"), metti(el("div","","pc-quadranti"), sole.c, casa.c), rip.box, resto, metti(el("div","","pc-boxes"), prod.c, cons.c, diff.c));
+  const quadranti = metti(el("div","","pc-quadranti"), casa.c, sole.c), boxes = metti(el("div","","pc-boxes"), cons.c, prod.c, diff.c);
+  let disposti = "";
+  const sinistra = metti(el("div","","pc-sinistra"), quadranti, rip.box, resto, boxes);
   const graf = colonneEnergia("tonde", largo?536:360, largo?370:200), legenda = el("div","","pc-legenda"), lp = el("b","Sopra: prodotti","prod"), lc = el("b","","cons");
   metti(legenda, lp, lc);
   const destra = metti(el("div","","pc-destra"), ctl.periodi, ctl.giro, legenda, graf.box, graf.det);
   metti(radice, sinistra, destra);
   return {nodo:radice, aggiorna(m){
     ctl.aggiorna(m); graf.aggiorna(m);
+    // sopra le due pinze: contatore a sinistra, fotovoltaico a destra. La casa e nella barra sotto
+    const modo = !m.rete ? "due" : m.fv ? "rete" : "solo";
+    if(disposti!==modo){
+      disposti = modo; diff.c.classList.toggle("rete", !!m.rete);
+      quadranti.replaceChildren(...(modo==="rete" ? [gen.c, sole.c] : modo==="solo" ? [gen.c, casa.c] : [casa.c, sole.c]));
+      boxes.replaceChildren(...(m.rete ? [diff.c, cons.c, prod.c] : [cons.c, prod.c, diff.c]));
+    }
+    // se la barra della casa non si puo disegnare la casa torna fra i quadranti
+    const senzaBarra = modo==="rete" && !parti(m);
+    if(senzaBarra) quadranti.replaceChildren(gen.c, casa.c, sole.c); else if(modo==="rete" && quadranti.children.length>2) casa.c.remove();
+    radice.classList.toggle("tre", senzaBarra);
     vedi(sole.c, m.fv); vedi(casa.c, m.usa);
-    const tetto = Math.max(3000, Math.ceil(Math.max(m.wp||0, m.wc||0)/1000)*1000);
-    sole.metti(m.wp, tetto, m.nSole); casa.metti(m.wc, tetto, m.nCasa);
+    const tetto = Math.max(3000, Math.ceil(Math.max(m.wp||0, m.wc||0, Math.abs(m.wr||0))/1000)*1000);
+    sole.metti(m.wp, tetto, m.nSole); casa.metti(m.wc, tetto, m.nCasa); gen.metti(m.wr===null ? null : Math.abs(m.wr), tetto, m.nRete);
     const doppio = m.fv && m.usa, meno = m.netto!==null && m.netto<=(m.rete ? -PARI : -1);
     scritto(rt, !doppio ? "Adesso" : m.rete ? corto(m.nRete,16) : meno ? "Adesso prelevi" : "Adesso avanzano");
     scritto(rs, !doppio ? (m.fv?"dal sole":"in casa") : m.rete ? (m.verso==="preleva" ? "dalla rete" : m.verso==="immette" ? "vanno in rete" : "quasi in pari")
@@ -18066,8 +18131,8 @@ function disegnaScena(j){
 }
 // i nomi delle pinze sotto la scena: per cambiarli, e per vederle una per una quando sono piu di due
 const scambioW = w => w===null ? "—" : nW(Math.abs(w))+" W"+(w>=PARI ? " prelevati" : w<=-PARI ? " immessi" : "");
-// nell'ordine in cui scorre l'energia: contatore, fotovoltaico, casa e le sue parti
-const pinzeInOrdine = j => [...j.canali.filter(c=>c.fv), ...j.canali.filter(c=>!c.fv)];
+// sempre nello stesso ordine: il contatore a sinistra (lo si aggiunge davanti), la casa al centro, il fotovoltaico a destra
+const pinzeInOrdine = j => [...j.canali.filter(c=>!c.fv), ...j.canali.filter(c=>c.fv)];
 function pinzeSotto(j){
   const box = $("#en-nomi");
   const piu = !!j.rete || j.canali.filter(c=>!c.fv).length>1 || j.canali.filter(c=>c.fv).length>1;
@@ -18096,7 +18161,8 @@ function anteprimaEnergia(stile){
   const prodotti = [0,0,0,0,0,0,.05,.2,.6,1.1,1.6,2.1,2.4,2.3,1.9,1.2,.5,.1,0,0,0,0,0,0];
   const consumati = [.2,.2,.2,.2,.2,.2,.4,1,1.5,.6,.5,.7,1.2,.9,.5,.4,.6,1.1,1.6,1.3,.9,.6,.4,.3];
   const giro = {canali:[{fv:false, watt:1240, totali:{giorno:6.8, settimana:48.3, mese:212, anno:2480}}, {fv:true, watt:2310, totali:{giorno:11.2, settimana:61, mese:240, anno:3110}}],
-    grafico:{titolo:"Oggi", etichette:prodotti.map((x,i)=>String(i)), serie:[consumati.map(v=>v*0.45), prodotti.map(v=>v*0.8)]}, prezzo:0.25, prezzo_fv:0.1};
+    grafico:{titolo:"Oggi", etichette:prodotti.map((x,i)=>String(i)), serie:[consumati.map(v=>v*0.45), prodotti.map(v=>v*0.8)], prel:[3.1], imm:[5.2]}, prezzo:0.25, prezzo_fv:0.1,
+    rete:{nome:"Generale", watt:-1070, totali:{giorno:{prel:3.1, imm:5.2}, settimana:{prel:21, imm:30}, mese:{prel:96, imm:118}, anno:{prel:1100, imm:1500}}}};
   const scena = SCENE_ENERGIA[stile](true, true);
   scena.aggiorna(Object.assign(modelloEnergia(giro, {periodo:"giorno", indietro:0}), {ora:null}));
   a.append(scena.nodo);
@@ -18210,7 +18276,7 @@ async function caricaEnergia(primaVolta){
   };
   const cartaRete = r => {
     const s = el("div","","en-pinza rete"), testa = el("div","","en-testa"), punto = el("i"), matita = bottone("✎","",()=>rinominaPinza(r));
-    punto.style.background = "#378add"; matita.title = "Cambia il nome"; matita.classList.add("en-matita");
+    punto.style.background = "#e0a100"; matita.title = "Cambia il nome"; matita.classList.add("en-matita");
     testa.append(punto, el("b",r.nome), matita);
     s.append(testa, el("div","⇄ Contatore, scambio con la rete","en-tipo"),
       el("div", r.muto ? "non risponde" : scambioW(r.watt), "en-watt"+(r.muto?" muto":"")));
@@ -18252,7 +18318,7 @@ async function caricaEnergia(primaVolta){
     const d = el("div"), punto = el("i"); punto.style.background = c.fv ? "var(--verde)" : "var(--rosso)";
     d.append(punto, c.nome+": "+conCosto(j.grafico.serie[i].reduce((a,b)=>a+b,0), j.rete ? null : c.fv?j.prezzo_fv:j.prezzo)); return d;
   }), ...(j.rete ? [["presi dalla rete", j.grafico.prel, j.prezzo], ["dati alla rete", j.grafico.imm, j.prezzo_fv]].map(([cosa, serie, prezzo])=>{
-    const d = el("div"), punto = el("i"); punto.style.background = "#378add";
+    const d = el("div"), punto = el("i"); punto.style.background = "#e0a100";
     d.append(punto, j.rete.nome+", "+cosa+": "+conCosto(somma(serie), prezzo)); return d;
   }) : []));
   $("#en-recupero").textContent = j.recupero.messaggio;
@@ -18287,7 +18353,7 @@ async function caricaEnergia(primaVolta){
   }
 }
 const STILI_GRAFICO = [["sopra","Sopra e sotto"],["colonne","Colonne"],["righe","Righe"]];
-const conSegno = v => (v>0.0005?"+":v<-0.0005?"−":"")+Math.abs(v).toLocaleString("it-IT",{maximumFractionDigits: Math.abs(v)<10?2:1});
+const conSegno = v => {const a = Math.abs(v), c = a<10?2:1; return (Number(a.toFixed(c)) ? (v>0?"+":"−") : "")+a.toLocaleString("it-IT",{maximumFractionDigits: c})};
 const breve = v => v.toLocaleString("it-IT",{maximumFractionDigits: v<10?1:0});
 const somma = lista => lista.reduce((a,b)=>a+b,0);
 // consumato e prodotto per ogni colonna del periodo, sommando i canali dello stesso tipo
@@ -18327,7 +18393,7 @@ function riquadriTotali(j, d){
     if(!d.prel){
       const euro = p*j.prezzo_fv-c*j.prezzo;
       const x = uno("diff "+(p>=c?"prod":"cons"), "Differenza", conSegno(p-c)+" kWh",
-        j.prezzo && j.prezzo_fv ? (euro>=0?"+":"−")+inEuro(Math.abs(euro)) : "");
+        j.prezzo && j.prezzo_fv ? (Math.abs(euro)<0.005 ? "" : euro>0?"+":"−")+inEuro(Math.abs(euro)) : "");
       x.title = "Prodotti meno consumati: "+(p>=c ? "hai prodotto più di quanto hai consumato" : "hai consumato più di quanto hai prodotto");
       box.append(x);
     }
@@ -18337,6 +18403,7 @@ function riquadriTotali(j, d){
     box.append(uno("cons", nRete+", presi", inKwh(prel), j.prezzo ? inEuro(prel*j.prezzo) : ""),
       uno("prod", nRete+", dati", inKwh(imm), j.prezzo_fv ? inEuro(imm*j.prezzo_fv) : ""));
   }
+  if(d.prel) box.prepend(...[...box.children].slice(d.fv?2:1).map((x,i)=>{x.classList.remove("cons","prod"); x.classList.add("rete"); return x}));
   conti.append(box);
   return conti;
 }
