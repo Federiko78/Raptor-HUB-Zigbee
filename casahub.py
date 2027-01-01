@@ -1334,10 +1334,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.47"
+VERSIONE = "0.2.48"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.48", [
+        ("corretto", "Energia: il Raptor Hub riconosce da solo la pinza sul contatore, così l'energia che consumi in casa non risulta più mandata in rete. Se sbaglia, la cambi in «Prezzi e canali»."),
+    ]),
     ("0.2.47", [
         ("nuovo", "Energia: se una pinza sta sul cavo del contatore, in «Prezzi e canali» (pannello web) scegli «Contatore»: la casa viene calcolata da contatore e fotovoltaico, e vedi quanto prelevi e quanto immetti."),
         ("migliorato", "Energia: su tutte le grafiche compaiono i nomi delle pinze, quelli scritti sullo Shelly oppure quelli che scegli tu."),
@@ -3267,10 +3270,67 @@ def recupera_storico(elenco):
     threading.Thread(target=giro_recupero, daemon=True).start()
 
 
+NOMI_CONTATORE = {"generale", "contatore", "rete", "enel", "scambio"}
+
+
+def tipi_pinze(conf):
+    """Che cosa misura ogni pinza: la scelta fatta a mano, oppure la pinza del contatore riconosciuta da sola."""
+    tipi = dict(conf.get("tipi", {}))
+    if "fv" in tipi.values() and not any(t in RETE for t in tipi.values()):
+        for k, tipo in conf.get("riconosciute", {}).items():
+            if k not in conf.get("a_mano", []) and tipi.get(k) != "fv":
+                tipi[k] = tipo
+    return tipi
+
+
+def verso_contatore(ident, canale, sole):
+    """«rete», o «rete_inv» se la pinza e montata al contrario: di notte, senza sole, dal contatore si prende soltanto."""
+    ore_sole, presi, dati = {}, {}, {}
+    da = time.time() - 60 * 86400
+    with energia_blocco:
+        with contextlib.closing(archivio()) as db:
+            for id_, n in sole:
+                for ora, wh in db.execute("SELECT ora, wh FROM ore WHERE id=? AND canale IN (?,?) AND ora>?", (id_, n, n + RESO, da)):
+                    ore_sole[ora] = ore_sole.get(ora, 0) + wh
+            for dove, n in ((presi, canale), (dati, canale + RESO)):
+                for ora, wh in db.execute("SELECT ora, wh FROM ore WHERE id=? AND canale=? AND ora>?", (ident, n, da)):
+                    dove[ora] = wh
+    buio = [o for o in set(presi) | set(dati) if ore_sole.get(o, 0) < 30]
+    p, d = sum(presi.get(o, 0) for o in buio), sum(dati.get(o, 0) for o in buio)
+    return "rete_inv" if d > 500 and d > 3 * p else "rete"
+
+
+def riconosci_contatore(ident, pinze):
+    """La pinza sul contatore si riconosce da sola: c'e il fotovoltaico, e lei oltre a prendere restituisce energia."""
+    canali = canali_energia()
+    sole = [c["chiave"] for c in canali if c["fv"]]
+    if not sole or any(c["tipo"] in RETE for c in canali):
+        return
+    a_mano = set(leggi_json(FILE_ENERGIA, {}).get("a_mano", []))
+    for p in pinze:
+        k = f"{ident}:{p['canale']}"
+        c = next((c for c in canali if c["k"] == k), None)
+        if not c or c["fv"] or k in a_mano:
+            continue
+        presi, dati, watt = p.get("wh") or 0, p.get("reso") or 0, p.get("watt") or 0
+        nome = NOMI_CONTATORE & set(c["nome"].lower().split())
+        # una pinza sulle utenze non restituisce mai energia: qualche watt sotto zero conta solo se si chiama come un contatore
+        if not (presi >= 500 and (dati >= 500 or watt <= -50) or nome and (watt < 0 or dati >= 50)):
+            continue
+        tipo = verso_contatore(ident, p["canale"], sole)
+        with energia_blocco:
+            conf = leggi_json(FILE_ENERGIA, {})
+            conf.setdefault("riconosciute", {})[k] = tipo
+            FILE_ENERGIA.write_text(json.dumps(conf, indent=2), encoding="utf-8")
+        print("Energia: pinza del contatore riconosciuta:", c["nome"], tipo, flush=True)
+        recupera_storico([ident])
+        return
+
+
 def canali_energia():
     """Le pinze dei contatori presenti, con il nome scelto."""
     conf = leggi_json(FILE_ENERGIA, {})
-    nomi, tipi, sullo = conf.get("nomi", {}), conf.get("tipi", {}), conf.get("da_shelly", {})
+    nomi, tipi, sullo = conf.get("nomi", {}), tipi_pinze(conf), conf.get("da_shelly", {})
     with energia_blocco:
         chiavi = set(adesso_energia)
         with contextlib.closing(archivio()) as db:
@@ -3284,9 +3344,10 @@ def canali_energia():
             base = f"{dispositivi[ident].get('name', 'Shelly')} · {base.lower()}"
         tipo = tipi.get(f"{ident}:{canale}")
         tipo = tipo if tipo in ("fv",) + RETE else "consumo"
+        auto = tipo in RETE and conf.get("tipi", {}).get(f"{ident}:{canale}") != tipo
         partenza = sullo.get(f"{ident}:{canale}") or base
         elenco.append({"k": f"{ident}:{canale}", "chiave": (ident, canale), "nome": nomi.get(f"{ident}:{canale}") or partenza, "partenza": partenza,
-                       "tipo": tipo, "fv": tipo == "fv", "fonte": fonte_fv(ident, canale) if tipo == "fv" else (ident, canale)})
+                       "tipo": tipo, "auto": auto, "fv": tipo == "fv", "fonte": fonte_fv(ident, canale) if tipo == "fv" else (ident, canale)})
     return elenco
 
 
@@ -3672,11 +3733,14 @@ class Shelly(threading.Thread):
                     if isinstance(valore, (int, float)):
                         dps[dp] = round(valore * per)
         if pinze:
-            if time.time() - self.nomi_letti.get(ident, 0) > 60:
+            scaduto = time.time() - self.nomi_letti.get(ident, 0) > 60
+            if scaduto:
                 self.nomi_letti[ident] = time.time()
                 salva_nomi_shelly(ident, nomi_sullo_shelly(riga["shelly"]["ip"], riga["shelly"]["gen"], pinze))
             try:
                 registra_contatori(ident, pinze)
+                if scaduto:
+                    riconosci_contatore(ident, pinze)
             except sqlite3.Error as e:
                 print("Consumi non salvati:", e, flush=True)
             watt = [c["watt"] for c in pinze if c["watt"] is not None]
@@ -4740,7 +4804,7 @@ def scheda(d, genitori, rete):
         pinze = sorted((k[1], v) for k, v in list(adesso_energia.items()) if k[0] == d["id"])
         if pinze:
             conf = leggi_json(FILE_ENERGIA, {})
-            nomi, tipi, sullo = conf.get("nomi", {}), conf.get("tipi", {}), conf.get("da_shelly", {})
+            nomi, tipi, sullo = conf.get("nomi", {}), tipi_pinze(conf), conf.get("da_shelly", {})
             righe = []
             for n, v in pinze:
                 k = f"{d['id']}:{n}"
@@ -7027,7 +7091,7 @@ def api_energia(periodo: str = "giorno", indietro: int = 0):
         buono = scambio["watt"] is not None and not fv_muto
         elenco[0].update(watt=max(0, scambio["watt"] + fotovoltaico) if buono else None, muto=not buono)
     prezzo, prezzo_fv = prezzi_energia()
-    return {"canali": elenco, "rete": scambio, "pinze": [{"k": c["k"], "nome": c["nome"], "tipo": c["tipo"], "partenza": c["partenza"]} for c in canali],
+    return {"canali": elenco, "rete": scambio, "pinze": [{"k": c["k"], "nome": c["nome"], "tipo": c["tipo"], "partenza": c["partenza"], "auto": c["auto"]} for c in canali],
             "grafico": grafico_energia(periodo, indietro, canali), "prezzo": prezzo, "prezzo_fv": prezzo_fv,
             "shelly": bool(righe_shelly()), "email": bool(leggi_json(FILE_EMAIL, {}).get("server")),
             "recupero": {k: energia_stato[k] for k in ("in_corso", "messaggio", "errore")}}
@@ -7048,6 +7112,8 @@ def api_tipo_pinza(t: TipoPinza, x_casa: str = Header(default="")):
             tipi[t.k] = t.tipo
         else:
             tipi.pop(t.k, None)
+        dati["a_mano"] = sorted(set(dati.get("a_mano", [])) | {t.k})
+        dati.get("riconosciute", {}).pop(t.k, None)
         FILE_ENERGIA.write_text(json.dumps(dati, indent=2), encoding="utf-8")
     if t.tipo != "consumo":     # riprende dallo Shelly anche quello che e passato nell'altro verso
         recupera_storico([canale["chiave"][0]])
@@ -18216,7 +18282,7 @@ async function caricaEnergia(primaVolta){
         if(!x.ok) avvisa("Non salvato","Riprova.");
         s.blur(); caricaEnergia();
       };
-      return [campo("Pinza "+(n+1)+": nome", casella(c.k, c.nome, c.partenza)), campo("Pinza "+(n+1)+": che cosa misura", s)];
+      return [campo("Pinza "+(n+1)+": nome", casella(c.k, c.nome, c.partenza)), campo("Pinza "+(n+1)+": che cosa misura"+(c.auto ? " (riconosciuta da sola)" : ""), s)];
     }), ...(j.rete ? [campo("La casa, calcolata: nome", casella("casa", j.canali[0].nome, "Casa"))] : []));
   }
 }
