@@ -178,7 +178,7 @@ public class MainActivity extends Activity {
         FrameLayout f = new FrameLayout(this);
         f.setBackgroundColor(Color.rgb(4, 20, 26));
         f.setClickable(true);                   // i tocchi non arrivano alla pagina che si sta caricando
-        final Copertina copertina = new Copertina(this, tablet());
+        final Copertina copertina = new Copertina(this, tablet(), "Raptor Hub version " + versioneMia());
         f.addView(copertina, new FrameLayout.LayoutParams(-1, -1));
         final LinearLayout riga = new LinearLayout(this);
         riga.setOrientation(LinearLayout.HORIZONTAL);
@@ -477,7 +477,7 @@ public class MainActivity extends Activity {
         if (scelte.getBoolean("acceso", tablet())) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String base = WebSettings.getDefaultUserAgent(this);
-        web.getSettings().setUserAgentString(base + " RaptorApp/1.11" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
+        web.getSettings().setUserAgentString(base + " RaptorApp/1.12" + (scelte.getBoolean("saver", tablet()) ? " RaptorSaver" : ""));
     }
 
     /** La prima volta passa dal controllo della connessione, poi carica e basta. */

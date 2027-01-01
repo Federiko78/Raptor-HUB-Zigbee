@@ -1,9 +1,10 @@
 {
- "versione": "1.11",
- "codice": 12,
+ "versione": "1.12",
+ "codice": 13,
  "dimensione": 1169933,
- "sha256": "61daf72c7af8a6a6e40a1aeae2e28dbb2f51dbf37679afa9309b7fd3c9fdbd58",
+ "sha256": "254fff0a0b4a1fbe0682e88f2301c621f7ad8e64e0272470972f29341652caa5",
  "novita": [
-  "L'aggiornamento si scarica dal browser: così Google Play Protect non segnala più l'app come dannosa."
+  "Nella schermata di avvio si legge la versione installata.",
+  "Nelle impostazioni la versione è scritta «Raptor Hub version»."
  ]
 }

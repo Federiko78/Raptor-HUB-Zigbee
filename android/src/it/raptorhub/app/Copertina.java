@@ -28,9 +28,12 @@ public class Copertina extends View {
     private final Paint pennello = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
     private final Path[] icone = new Path[8];
 
-    public Copertina(Context c, boolean tablet) {
+    private final String versione;
+
+    public Copertina(Context c, boolean tablet, String versione) {
         super(c);
         this.tablet = tablet;
+        this.versione = versione;
         BitmapFactory.Options come = new BitmapFactory.Options();
         come.inScaled = false;
         occhio = BitmapFactory.decodeResource(c.getResources(), R.drawable.occhio, come);
@@ -102,6 +105,13 @@ public class Copertina extends View {
         ruota(tela, f);
         scritte(tela, f);
         tela.restore();
+
+        // quale app e installata, in piccolo: in fondo se in piedi, sotto la scritta a sinistra se coricato
+        float grande = f.coricato ? Math.max(12 * densita(), (tablet ? 17 : 18) * f.s) : (tablet ? 14 : 12.5f) * densita();
+        carattere(normale, grande, f.coricato ? Paint.Align.LEFT : Paint.Align.CENTER);
+        pieno(0xFF9FBFC4);
+        if (f.coricato) tela.drawText(versione, f.x0 + (tablet ? 76 : 50) * f.s, f.y0 + (tablet ? 750 : 506) * f.s, pennello);
+        else tela.drawText(versione, w / 2f, h - 11 * densita(), pennello);
     }
 
     private void ruota(Canvas tela, Foglio f) {

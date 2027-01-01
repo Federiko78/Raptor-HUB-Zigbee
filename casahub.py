@@ -1381,10 +1381,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.55"
+VERSIONE = "0.2.56"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.56", [("nuovo", "App Raptor Hub: in alto, sotto il nome della pagina, si legge la versione installata."),
+                ("migliorato", "Nello screensaver la versione è scritta «Raptor Hub version», senza «App».")]),
     ("0.2.55", [("nuovo", "App Raptor Hub: nella rotellina c'è «Aggiorna l'app», che prende la versione nuova e la installa dopo la tua conferma. Serve l'app 1.9 o successiva.")]),
     ("0.2.54", [("nuovo", "Termostato in Centralizzato: con la matita sulla scheda gialla cambi il nome «Casa» (per esempio «Salone»). Il nome nuovo compare dappertutto. Si cambia dal pannello web e dall'app.")]),
     ("0.2.53", [("nuovo", "Energia: puoi prendere i dati dall'inverter invece che dallo Shelly. Si sceglie dal pannello web, pagina Energia, «Da dove prendo i dati», con ricerca e prova di lettura."),
@@ -11044,7 +11046,7 @@ SCHERMO_EXTRA = r"""<style>
   riposo.onclick = () => siTiene() ? suggerisci() : risveglia();
   {
     const rilascio = navigator.userAgent.match(/RaptorApp\/([0-9.]+)/);
-    if(rilascio) riposo.append(el("p","App Raptor Hub "+rilascio[1],"rilascio"));
+    if(rilascio) riposo.append(el("p","Raptor Hub version "+rilascio[1],"rilascio"));
     const come = el("p","Tieni premuto per entrare","come"), cerchio = el("div","","tenuto");
     cerchio.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><circle class="pieno" cx="50" cy="50" r="44"/></svg>';
     come.hidden = cerchio.hidden = true; riposo.append(come, cerchio);
@@ -11205,12 +11207,16 @@ APP_SCHERMO = r"""<style>
   html[data-app] #zone .frecce .btn{width:46px;height:46px;min-width:46px;min-height:46px}
  }
  @media (max-width:720px) and (orientation:portrait){html[data-app] #rotella{position:absolute}}      /* scorre con l'intestazione, non copre le schede */
+ html[data-app] .versione-app{font-size:12px;line-height:1.3;margin-top:1px;white-space:nowrap}
  dialog.menu-app{width:min(340px,92vw);text-align:center} dialog.menu-app .btn{display:block;width:100%;margin:10px 0 0;min-height:56px}
  #persa{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:120;width:max-content;max-width:92vw;padding:12px 18px;border-radius:14px;background:#5a1620;color:#fff;font-weight:700;text-align:center}
  #persa[hidden]{display:none}
 </style>
 <script>
 (()=>{
+  // in alto si legge quale app è installata
+  const mia = navigator.userAgent.match(/RaptorApp[/]([0-9.]+)/), titolo = document.getElementById("titolo");
+  if(mia && titolo) titolo.parentElement.append(el("div","Raptor Hub version "+mia[1],"muto versione-app"));
   // la rotellina: il pannello completo oppure le scelte dell'app (indirizzo, schermo acceso, screensaver)
   document.getElementById("rotella").onclick = () => {
     const d = el("dialog","","menu-app");

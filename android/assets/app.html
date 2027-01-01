@@ -77,7 +77,7 @@ const MODI = {
     saver.addEventListener("click", ()=>{if(!su(saver)) subito.setAttribute("aria-checked",false)});
     main.append(lastra(el("h1","Impostazioni dell'app"), acceso, saver, subito, avvisi,
       tasto("Salva",()=>vai("salva?acceso="+(acceso.getAttribute("aria-checked")==="true"?1:0)+"&saver="+(saver.getAttribute("aria-checked")==="true"?1:0)+"&subito="+(su(subito)?1:0)+"&avvisi="+(avvisi.getAttribute("aria-checked")==="true"?1:0)),"giallo"),
-      tasto("Aggiorna l'app",()=>vai("aggiorna")), tasto("Annulla",()=>vai("annulla")), el("p","Versione dell'app "+DATI.versione,"piccolo")));
+      tasto("Aggiorna l'app",()=>vai("aggiorna")), tasto("Annulla",()=>vai("annulla")), el("p","Raptor Hub version "+DATI.versione,"piccolo")));
   },
   aggiorna(){
     const dentro = el("div");
