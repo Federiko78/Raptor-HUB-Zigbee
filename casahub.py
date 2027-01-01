@@ -33,6 +33,7 @@ import signal
 import smtplib
 import sqlite3
 import ssl
+import struct
 import subprocess
 import sys
 import socket
@@ -1380,10 +1381,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.52"
+VERSIONE = "0.2.53"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.53", [("nuovo", "Energia: puoi prendere i dati dall'inverter invece che dallo Shelly. Si sceglie dal pannello web, pagina Energia, «Da dove prendo i dati», con ricerca e prova di lettura."),
+                ("nuovo", "Inverter Zucchetti Azzurro ibrido; Sofar ibrido e Huawei SUN2000 in prova."),
+                ("nuovo", "Con un inverter con batteria: Flusso vivo a quattro cerchi, con la Batteria, e la batteria anche nelle altre grafiche."),
+                ("migliorato", "Lo storico dell'inverter si salva nella memoria del Raptor Hub, compreso nel backup. Se l'inverter non risponde si torna allo Shelly.")]),
     ("0.2.52", [
         ("corretto", "Monitor DSI capovolto: il logo di accensione non esce più sottosopra. Si rifà da solo quando cambi il verso. Serve una volta sola rilanciare abilita-sistema.sh."),
         ("migliorato", "Riavvia e Spegni dal pannello aspettano, se si sta ancora rifacendo il logo."),
@@ -3180,20 +3185,24 @@ def archivio():
     db = sqlite3.connect(FILE_CONSUMI, timeout=15)
     db.execute("CREATE TABLE IF NOT EXISTS ore (id TEXT, canale INTEGER, ora INTEGER, wh REAL, PRIMARY KEY (id, canale, ora))")
     db.execute("CREATE TABLE IF NOT EXISTS ultimi (id TEXT, canale INTEGER, totale REAL, quando REAL, PRIMARY KEY (id, canale))")
+    db.execute("CREATE TABLE IF NOT EXISTS impianto (ora INTEGER PRIMARY KEY, pv REAL, casa REAL, prel REAL, imm REAL, car REAL, sca REAL)")
+    db.execute("CREATE TABLE IF NOT EXISTS impianto_ultimi (chiave TEXT PRIMARY KEY, oggi REAL, tot REAL, quando REAL)")
     return db
 
 
 def salva_consumi():
     """Scrive su disco quello che si e accumulato: insieme i consumi e l'ultimo numero dei contatori."""
     with energia_blocco:
-        if not contatori_ultimi and not da_scrivere:
+        if not contatori_ultimi and not da_scrivere and not inv_da_scrivere:
             return
         with contextlib.closing(archivio()) as db, db:
             db.executemany("INSERT INTO ore VALUES (?,?,?,?) ON CONFLICT(id,canale,ora) DO UPDATE SET wh = wh + excluded.wh",
                            [(*k, v) for k, v in da_scrivere.items()])
             db.executemany("INSERT INTO ultimi VALUES (?,?,?,?) ON CONFLICT(id,canale) DO UPDATE SET totale=excluded.totale, quando=excluded.quando",
                            [(*k, *v) for k, v in contatori_ultimi.items()])
+            salva_impianto(db)
         da_scrivere.clear()
+        inv_da_scrivere.clear()
         energia_stato["scritto"] = time.time()
 
 
@@ -3584,6 +3593,613 @@ def csv_consumi(periodo, indietro=0):
     return "\ufeff" + uscita.getvalue()
 
 
+# ---------------------------------------------------------------- energia: lettura dall'inverter (sola lettura)
+FILE_INVERTER = CARTELLA / "inverter.json"     # da dove arrivano i dati, marca, indirizzo e numero di serie
+IMPIANTO = ("pv", "casa", "prel", "imm", "car", "sca")      # fotovoltaico, casa, prelevati, immessi, batteria caricati e usati
+PORTE_INVERTER = {"solarman": 8899, "ricerca": 48899, "huawei": (502, 6607)}
+MARCHE = (
+    {"k": "zcs", "nome": "Zucchetti Azzurro, ibrido", "pronta": True, "serie": True,
+     "nota": "Serve la chiavetta WiFi dell'inverter, sulla stessa rete di Raptor Hub."},
+    {"k": "sofar", "nome": "Sofar, ibrido", "pronta": True, "serie": True, "prova": True,
+     "nota": "Stessa famiglia di Zucchetti, ma non ancora provato su un impianto vero: confronta bene i numeri."},
+    {"k": "huawei", "nome": "Huawei SUN2000", "pronta": True, "serie": False, "prova": True,
+     "nota": "In prova: scritto sulla documentazione. L'installatore deve aver abilitato la lettura Modbus TCP, e per casa e rete serve il contatore Huawei."},
+    {"k": "clivet", "nome": "Clivet", "pronta": False, "serie": False,
+     "nota": "Non ancora disponibile: si collega con un cavo RS485 e serve il manuale dei suoi dati. Per ora usa lo Shelly."},
+    {"k": "altra", "nome": "Altra marca", "pronta": False, "serie": False,
+     "nota": "Non ancora disponibile. Dimmi marca e modello dell'inverter; intanto usa lo Shelly."},
+)
+inverter_vivo = {"quando": 0, "misure": None, "errore": "", "guasto_da": 0, "avvisato": False}
+inverter_sveglia = threading.Event()
+inverter_linea = threading.Lock()       # la chiavetta accetta un collegamento alla volta
+inv_ultimi = {}          # grandezza -> (contatore di oggi, contatore di sempre, quando)
+inv_da_scrivere = {}     # inizio dell'ora -> Wh non ancora su disco, nell'ordine di IMPIANTO
+inv_ripieno = {}         # (da, a) -> (calcolato quando, ore prese dallo Shelly)
+
+
+def conf_inverter():
+    c = leggi_json(FILE_INVERTER, {})
+    return c if isinstance(c, dict) else {}
+
+
+def inverter_scelto():
+    c = conf_inverter()
+    return c.get("fonte") == "inverter" and any(m["k"] == c.get("marca") and m["pronta"] for m in MARCHE)
+
+
+def crc_modbus(dati):
+    crc = 0xFFFF
+    for byte in dati:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+class DatoAssente(Exception):
+    """L'inverter risponde, ma quei registri non li ha."""
+
+
+def ricevi_tutto(presa, n):
+    dati = b""
+    while len(dati) < n:
+        pezzo = presa.recv(n - len(dati))
+        if not pezzo:
+            raise ConnectionError("il collegamento si è chiuso")
+        dati += pezzo
+    return dati
+
+
+def segno16(v):
+    return v - 65536 if v >= 32768 else v
+
+
+class Solarman:
+    """La chiavetta WiFi Solarman: Modbus dentro la sua busta "V5". Si chiede soltanto di leggere (funzione 3)."""
+
+    def __init__(self, ip, serie, porta=None, attesa=5):
+        self.ip, self.serie, self.porta, self.attesa = ip, serie, porta or PORTE_INVERTER["solarman"], attesa
+        self.numero, self.diretta, self.presa = int(time.time()) % 200, False, None
+
+    def chiudi(self):
+        if self.presa:
+            self.presa.close()
+        self.presa = None
+
+    def _chiedi(self, inizio, quanti):
+        if not self.presa:
+            self.presa = socket.create_connection((self.ip, self.porta), self.attesa)
+            self.presa.settimeout(self.attesa)
+        corpo = struct.pack(">BBHH", 1, 3, inizio, quanti)
+        modbus = corpo + struct.pack("<H", crc_modbus(corpo))
+        if self.diretta:                       # alcune chiavette vogliono il Modbus senza busta
+            self.presa.sendall(modbus)
+            testa = ricevi_tutto(self.presa, 3)
+            risposta = testa + ricevi_tutto(self.presa, 2 if testa[1] & 0x80 else testa[2] + 2)
+        else:
+            self.numero = (self.numero + 1) % 256
+            busta = (b"\xa5" + struct.pack("<H", 15 + len(modbus)) + b"\x10\x45" + struct.pack("<H", self.numero)
+                     + struct.pack("<I", self.serie) + b"\x02" + bytes(14) + modbus)
+            self.presa.sendall(busta + bytes((sum(busta[1:]) & 255, 0x15)))
+            fine = time.time() + self.attesa
+            while True:
+                testa = ricevi_tutto(self.presa, 3)
+                lungo = int.from_bytes(testa[1:3], "little")
+                if testa[0] != 0xA5 or lungo > 2048:
+                    raise ValueError("risposta in un formato sconosciuto")
+                frame = testa + ricevi_tutto(self.presa, lungo + 10)
+                if frame[3:5] == b"\x10\x15" and frame[5] == self.numero:
+                    break
+                if time.time() > fine:         # solo messaggi di servizio della chiavetta
+                    raise TimeoutError("nessuna risposta")
+            self.serie = int.from_bytes(frame[7:11], "little") or self.serie
+            risposta = frame[25:-2]
+        if len(risposta) >= 5 and risposta[1] & 0x80:
+            raise DatoAssente(f"l'inverter non ha questi dati (codice {risposta[2]})")
+        lungo = 5 + 2 * quanti
+        risposta = risposta[:lungo]            # alcune chiavette aggiungono due zeri in fondo
+        if (len(risposta) != lungo or risposta[:3] != bytes((1, 3, 2 * quanti))
+                or crc_modbus(risposta[:-2]) != int.from_bytes(risposta[-2:], "little")):
+            raise ValueError("la chiavetta non ha avuto una risposta valida dall'inverter")
+        return struct.unpack(f">{quanti}H", risposta[3:-2])
+
+    def leggi(self, inizio, quanti, tentativi=3):
+        for giro in range(tentativi):
+            try:
+                return {inizio + i: v for i, v in enumerate(self._chiedi(inizio, quanti))}
+            except (OSError, ValueError, IndexError):
+                self.chiudi()
+                if giro == tentativi - 1:
+                    raise
+                time.sleep(1)
+
+
+def doppio_registro(r, a, scala):
+    if a not in r or a + 1 not in r:
+        return None
+    v = r[a] << 16 | r[a + 1]
+    return None if v == 0xFFFFFFFF else v * scala
+
+
+HYD_NUOVI = ((0x0404, 1), (0x0484, 12), (0x04AF, 1), (0x0584, 6), (0x0604, 7), (0x0667, 3), (0x0684, 24))
+HYD_VECCHI = ((0x0200, 42),)
+
+
+def misure_hyd(modo, r):
+    """Gli ibridi Zucchetti e Sofar: dai numeri grezzi a potenze in W ed energie in kWh."""
+    def n(a, scala=1.0, con_segno=False):
+        return None if a not in r else (segno16(r[a]) if con_segno else r[a]) * scala
+    if modo.startswith("nuovo"):
+        pv = [n(0x0586, 10), n(0x0589, 10)]
+        percento = r.get(0x0668, 0) or r.get(0x0608)
+        immette = n(0x0488, 10, True)
+        return {"pv": None if None in pv else sum(pv), "casa": n(0x04AF, 10, True), "rete": None if immette is None else -immette,
+                "batt": n(0x0606, 10, True), "perc": percento if percento is not None and percento <= 100 else None,
+                "temp": n(0x0607, 1, True), "volt": n(0x048D, .1),
+                "oggi": {k: doppio_registro(r, a, .01) for k, a in zip(IMPIANTO, (0x0684, 0x0688, 0x068C, 0x0690, 0x0694, 0x0698))},
+                "totali": {k: doppio_registro(r, a, .1) for k, a in zip(IMPIANTO, (0x0686, 0x068A, 0x068E, 0x0692, 0x0696, 0x069A))}}
+    immette = n(0x0212, 10, True)
+    return {"pv": n(0x0215, 10), "casa": n(0x0213, 10), "rete": None if immette is None else -immette,
+            "batt": n(0x020D, 10, True), "perc": r.get(0x0210), "temp": n(0x0211, 1, True), "volt": n(0x0206, .1),
+            "oggi": {k: n(a, .01) for k, a in zip(IMPIANTO, (0x0218, 0x021B, 0x021A, 0x0219, 0x0224, 0x0225))},
+            "totali": {k: doppio_registro(r, a, 1) for k, a in zip(IMPIANTO, (0x021C, 0x0222, 0x0220, 0x021E, 0x0226, 0x0228))}}
+
+
+class LettoreHyd:
+    def __init__(self, ip, serie, modo=""):
+        self.linea, self.modo = Solarman(ip, serie), modo
+
+    def chiudi(self):
+        self.linea.chiudi()
+
+    def scopri(self):
+        """Modelli recenti o vecchi, con o senza busta: vale il modo che da una tensione di rete credibile."""
+        errori = []
+        for modo in ("nuovo", "nuovo diretto", "vecchio", "vecchio diretto"):
+            self.linea.diretta = modo.endswith("diretto")
+            self.linea.chiudi()
+            inizio, quanti, dove = (0x0484, 12, 0x048D) if modo.startswith("nuovo") else (0x0200, 42, 0x0206)
+            try:
+                r = self.linea.leggi(inizio, quanti, tentativi=2)
+            except (OSError, ValueError, IndexError, DatoAssente) as e:
+                errori.append(e)
+                if isinstance(e, ConnectionRefusedError) or isinstance(e, TimeoutError) and not self.linea.presa:
+                    break
+                continue
+            if 1500 <= r[dove] <= 2900:
+                return modo
+            errori.append(ValueError("i numeri letti non sono credibili per questo inverter"))
+        raise errori[0]
+
+    def leggi(self):
+        if not self.modo:
+            self.modo = self.scopri()
+        self.linea.diretta = self.modo.endswith("diretto")
+        r = {}
+        for inizio, quanti in (HYD_NUOVI if self.modo.startswith("nuovo") else HYD_VECCHI):
+            try:
+                r.update(self.linea.leggi(inizio, quanti))
+            except DatoAssente:
+                if inizio in (0x0484, 0x0200):
+                    raise
+        m = misure_hyd(self.modo, r)
+        m.update(serie=self.linea.serie, modo=self.modo)
+        return m
+
+
+class LettoreHuawei:
+    """Huawei SUN2000 in Modbus TCP, sola lettura."""
+
+    def __init__(self, ip, serie=0, modo=""):
+        self.ip, self.presa, self.numero = ip, None, 0
+        self.porta, self.unita = (int(x) for x in modo.split("/")) if re.fullmatch(r"\d+/\d+", modo or "") else (0, 1)
+
+    def chiudi(self):
+        if self.presa:
+            self.presa.close()
+        self.presa = None
+
+    def registri(self, inizio, quanti):
+        if not self.presa:
+            self.presa = socket.create_connection((self.ip, self.porta), 6)
+            self.presa.settimeout(6)
+            time.sleep(1)                       # subito dopo il collegamento non risponde
+        self.numero = (self.numero + 1) % 65536
+        self.presa.sendall(struct.pack(">HHHBBHH", self.numero, 0, 6, self.unita, 3, inizio, quanti))
+        while True:
+            testa = ricevi_tutto(self.presa, 7)
+            numero, _, lungo, _ = struct.unpack(">HHHB", testa)
+            if not 2 <= lungo <= 260:
+                raise ValueError("risposta non valida")
+            corpo = ricevi_tutto(self.presa, lungo - 1)
+            if numero == self.numero:
+                break
+        if corpo[0] & 0x80:
+            raise DatoAssente(f"l'inverter non ha questi dati (codice {corpo[1]})")
+        if corpo[0] != 3 or corpo[1] != 2 * quanti or len(corpo) != 2 + 2 * quanti:
+            raise ValueError("risposta non valida")
+        return {inizio + i: v for i, v in enumerate(struct.unpack(f">{quanti}H", corpo[2:]))}
+
+    def scopri(self):
+        errore = ConnectionError("l'inverter non risponde in Modbus TCP")
+        porte = PORTE_INVERTER["huawei"]
+        for porta in porte:
+            for unita in (1, 0):
+                self.porta, self.unita = porta, unita
+                self.chiudi()
+                try:
+                    self.registri(32064, 18)
+                    return
+                except (OSError, ValueError, DatoAssente) as e:
+                    errore = e
+                    if isinstance(e, ConnectionRefusedError):
+                        break
+        self.porta = 0
+        raise errore
+
+    def leggi(self):
+        if not self.porta:
+            self.scopri()
+        r = self.registri(32064, 18)
+        for inizio, quanti in ((32108, 2), (37101, 22), (37760, 7), (37780, 4)):
+            try:
+                r.update(self.registri(inizio, quanti))
+            except DatoAssente:
+                pass                            # senza contatore o senza batteria quei registri non ci sono
+
+        def lungo(a, scala=1.0, con_segno=True):
+            if a not in r or a + 1 not in r:
+                return None
+            v = r[a] << 16 | r[a + 1]
+            if v in (0x7FFFFFFF, 0xFFFFFFFF):
+                return None
+            return (v - (1 << 32) if con_segno and v >= 1 << 31 else v) * scala
+        contatore, uscita = lungo(37113), lungo(32080)
+        percento = r.get(37760)
+        totali = {"pv": lungo(32108, .01, False), "casa": None, "prel": lungo(37121, .01), "imm": lungo(37119, .01),
+                  "car": lungo(37780, .01, False), "sca": lungo(37782, .01, False)}
+        for k in ("prel", "imm"):
+            if totali[k] is not None:
+                totali[k] = abs(totali[k])
+        return {"pv": lungo(32064), "casa": None if contatore is None or uscita is None else max(0, uscita - contatore),
+                "rete": None if contatore is None else -contatore, "batt": lungo(37765),
+                "perc": None if percento is None or percento > 1000 else round(percento / 10), "temp": None,
+                "volt": None if lungo(37101) is None else lungo(37101, .1), "oggi": {}, "totali": totali,
+                "serie": 0, "modo": f"{self.porta}/{self.unita}"}
+
+
+def lettore_inverter(marca, ip, serie, modo=""):
+    if marca == "huawei":
+        return LettoreHuawei(ip, serie, modo)
+    return LettoreHyd(ip, serie, modo)
+
+
+def cerca_chiavette(attesa=3.0):
+    """Le chiavette Solarman rispondono alla chiamata in rete con indirizzo, MAC e numero di serie."""
+    trovate = {}
+    mio = mio_ip_di_casa()
+    destinazioni = ["255.255.255.255"] + ([mio.rsplit(".", 1)[0] + ".255"] if mio else [])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.settimeout(0.3)
+        fine, prossima = time.time() + attesa, 0
+        while time.time() < fine:
+            if time.time() >= prossima:
+                prossima = time.time() + 1
+                for d in destinazioni:
+                    try:
+                        s.sendto(b"WIFIKIT-214028-READ", (d, PORTE_INVERTER["ricerca"]))
+                    except OSError:
+                        pass
+            try:
+                dati, (da, _) = s.recvfrom(200)
+            except OSError:
+                continue
+            campi = dati.decode("ascii", "ignore").strip("\x00\r\n ").split(",")
+            if len(campi) == 3 and campi[2].strip().isdigit() and re.fullmatch(r"[0-9A-Fa-f:]{12,17}", campi[1].strip()):
+                trovate[da] = int(campi[2])
+    return [{"ip": ip, "serie": serie} for ip, serie in trovate.items()]
+
+
+def mio_ip_di_casa():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))        # non manda niente: dice solo quale rete si usa
+            return s.getsockname()[0]
+        except OSError:
+            return ""
+
+
+def cerca_per_porta(porte):
+    """Bussa su tutti gli indirizzi di casa alle porte date."""
+    mio = mio_ip_di_casa()
+    if not mio:
+        return []
+    rete = mio.rsplit(".", 1)[0]
+
+    def prova(n):
+        for porta in porte:
+            try:
+                socket.create_connection((f"{rete}.{n}", porta), 0.7).close()
+                return f"{rete}.{n}"
+            except OSError:
+                pass
+        return None
+    with concurrent.futures.ThreadPoolExecutor(64) as gruppo:
+        return [{"ip": ip, "serie": 0} for ip in gruppo.map(prova, range(1, 255)) if ip and ip != mio]
+
+
+def cerca_inverter(marca):
+    if marca == "huawei":
+        return cerca_per_porta(PORTE_INVERTER["huawei"])
+    return cerca_chiavette() or cerca_per_porta((PORTE_INVERTER["solarman"],))
+
+
+# ---- lo storico dell'impianto, ora per ora, nella stessa memoria dei consumi
+def salva_impianto(db):
+    db.executemany("INSERT INTO impianto VALUES (?,?,?,?,?,?,?) ON CONFLICT(ora) DO UPDATE SET pv=pv+excluded.pv, casa=casa+excluded.casa, "
+                   "prel=prel+excluded.prel, imm=imm+excluded.imm, car=car+excluded.car, sca=sca+excluded.sca",
+                   [(h, *v) for h, v in inv_da_scrivere.items()])
+    db.executemany("INSERT INTO impianto_ultimi VALUES (?,?,?,?) ON CONFLICT(chiave) DO UPDATE SET oggi=excluded.oggi, tot=excluded.tot, quando=excluded.quando",
+                   [(k, *v) for k, v in inv_ultimi.items()])
+
+
+def dallo_shelly(a, b):
+    """Le stesse grandezze ricavate dalle pinze, per le ore in cui l'inverter non c'era: {ora: [Wh]}."""
+    canali = canali_energia()
+    if not canali:
+        return {}
+    dati, esito = ore_tra(a, b), {}
+    con_rete = any(c["tipo"] in RETE for c in canali)
+    for h in {k[2] for k in dati}:
+        if con_rete:
+            su, giu, valori = bilancio(canali, lambda k: dati.get((*k, h), 0))
+            pv = sum(valori.get(c["k"], 0) for c in canali if c["fv"])
+            casa = valori.get("casa", 0)
+        else:
+            pv = sum(dati.get((*c["fonte"], h), 0) for c in canali if c["fv"])
+            casa = sum(dati.get((*c["fonte"], h), 0) for c in canali if not c["fv"])
+            su, giu = max(0, casa - pv), max(0, pv - casa)       # senza la pinza sul contatore la rete si stima
+        esito[h] = [pv, casa, su, giu, 0.0, 0.0]
+    return esito
+
+
+def ore_impianto(a, b):
+    """{inizio dell'ora: [Wh nell'ordine di IMPIANTO]}: dove l'inverter non c'era si usa lo Shelly."""
+    with energia_blocco:
+        with contextlib.closing(archivio()) as db:
+            esito = {r[0]: list(r[1:]) for r in db.execute("SELECT * FROM impianto WHERE ora >= ? AND ora < ?", (a, b))}
+        for h, v in inv_da_scrivere.items():
+            if a <= h < b:
+                esito[h] = [x + y for x, y in zip(esito.get(h, [0.0] * 6), v)]
+    fatto = inv_ripieno.get((a, b))
+    if not fatto or time.time() - fatto[0] > 60:
+        if len(inv_ripieno) > 40:
+            inv_ripieno.clear()
+        fatto = inv_ripieno[(a, b)] = (time.time(), dallo_shelly(a, b))
+    for h, v in fatto[1].items():
+        esito.setdefault(h, v)
+    return esito
+
+
+def pesi_ore(chiave, ore):
+    """Come dividere fra piu ore quello che il contatore ha contato tutto insieme."""
+    i = IMPIANTO.index("casa" if chiave == "sca" else "pv" if chiave == "car" else chiave)
+    sole = chiave in ("pv", "car")
+    dallo = dallo_shelly(ore[0], ore[-1] + ORA) if ore else {}
+    pesi = [dallo.get(h, [0.0] * 6)[i] if not sole or 7 <= time.localtime(h).tm_hour < 18 else 0.0 for h in ore]
+    if sum(pesi) <= 0:
+        pesi = [1.0 if not sole or 8 <= time.localtime(h).tm_hour < 17 else 0.0 for h in ore]
+    if sum(pesi) <= 0:
+        pesi = [1.0] * len(ore)
+    return [p / sum(pesi) for p in pesi]
+
+
+def spalma(chiave, wh, da, a):
+    i = IMPIANTO.index(chiave)
+    if a - da <= 900:
+        ore, parti = [int(a // ORA) * ORA], [1.0]
+    else:
+        ore = list(range(int(da // ORA) * ORA, int((a - 1) // ORA) * ORA + 1, ORA))[-24 * 400:]
+        parti = pesi_ore(chiave, ore)
+    for h, quota in zip(ore, parti):
+        if quota:
+            inv_da_scrivere.setdefault(h, [0.0] * 6)[i] += wh * quota
+
+
+def registra_impianto(m, ora=None):
+    """Quanto e passato dall'ultima lettura si ricava dai contatori che tiene l'inverter."""
+    ora = ora or time.time()
+    buco = False
+    oggi, totali = m.get("oggi") or {}, m.get("totali") or {}
+    with energia_blocco:
+        if not inv_ultimi:
+            with contextlib.closing(archivio()) as db:
+                inv_ultimi.update({r[0]: (r[1], r[2], r[3]) for r in db.execute("SELECT * FROM impianto_ultimi")})
+        mezzanotte = time.mktime(datetime.date.fromtimestamp(ora).timetuple())
+        with contextlib.closing(archivio()) as db:
+            gia_oggi = bool(inv_da_scrivere) or bool(db.execute("SELECT 1 FROM impianto WHERE ora >= ?", (mezzanotte,)).fetchone())
+        inv_da_scrivere.setdefault(int(ora // ORA) * ORA, [0.0] * 6)
+        delta = {}
+        for k in IMPIANTO:
+            adesso, sempre, prima = oggi.get(k), totali.get(k), inv_ultimi.get(k)
+            if adesso is None and sempre is None:
+                continue
+            inv_ultimi[k] = (adesso, sempre, ora)
+            if prima is None:                    # la prima volta: quello che e gia passato oggi
+                if adesso and not gia_oggi:
+                    spalma(k, adesso * 1000, mezzanotte, ora)
+                    buco = True
+                continue
+            passati = max(1, ora - prima[2])
+            buco = buco or passati > 2 * ORA
+            stesso = passati <= 2 * ORA or datetime.date.fromtimestamp(prima[2]) == datetime.date.fromtimestamp(ora)
+            if stesso and adesso is not None and prima[0] is not None:
+                d = adesso - prima[0] if adesso >= prima[0] else adesso      # a mezzanotte riparte da zero
+            elif sempre is not None and prima[1] is not None:
+                d = sempre - prima[1]
+            else:
+                d = adesso or 0
+            if not 0 < d <= 1 + 30 * passati / ORA:         # fermo, azzerato o numero impossibile
+                continue
+            delta[k] = (d * 1000, prima[2])
+        if totali.get("casa") is None and not oggi and "casa" not in delta and delta:
+            # chi non conta la casa: quello che e entrato, meno quello che e uscito
+            casa = sum(delta.get(k, (0, 0))[0] for k in ("pv", "prel", "sca")) - sum(delta.get(k, (0, 0))[0] for k in ("imm", "car"))
+            if casa > 0:
+                delta["casa"] = (casa, min(v[1] for v in delta.values()))
+        for k, (wh, da) in delta.items():
+            spalma(k, wh, da, ora)
+        if buco or ora - energia_stato["scritto"] >= 60:
+            salva_consumi()
+
+
+def leggi_e_registra(lettore):
+    m = lettore.leggi()
+    registra_impianto(m)
+    inverter_vivo.update(quando=time.time(), misure=m, errore="", guasto_da=0, avvisato=False)
+    return m
+
+
+def perche_non_risponde(e):
+    if isinstance(e, ConnectionRefusedError):
+        return "a questo indirizzo nessuno accetta la lettura"
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return "non risponde: controlla indirizzo e, per la chiavetta, numero di serie"
+    if isinstance(e, OSError):
+        return "non raggiungibile: controlla che sia acceso e sulla stessa rete"
+    return str(e)
+
+
+def segui_inverter():
+    lettore, per = None, None
+    while True:
+        attesa = 10
+        try:
+            c = conf_inverter()
+            if not inverter_scelto():
+                if lettore:
+                    lettore.chiudi()
+                lettore, per, attesa = None, None, 5
+                inverter_vivo.update(quando=0, misure=None, errore="", guasto_da=0, avvisato=False)
+            else:
+                chiave = (c["marca"], c.get("ip"), c.get("serie"))
+                if chiave != per:
+                    if lettore:
+                        lettore.chiudi()
+                    lettore, per = lettore_inverter(c["marca"], c.get("ip", ""), c.get("serie") or 0, c.get("modo", "")), chiave
+                try:
+                    with inverter_linea:
+                        try:
+                            leggi_e_registra(lettore)
+                        finally:
+                            lettore.chiudi()
+                except (OSError, ValueError, IndexError, DatoAssente) as e:
+                    ora = time.time()
+                    inverter_vivo.update(errore=perche_non_risponde(e), guasto_da=inverter_vivo["guasto_da"] or ora)
+                    if ora - inverter_vivo["guasto_da"] > 120 and c["marca"] != "huawei" and c.get("serie"):
+                        # il router puo avergli dato un indirizzo nuovo: lo si ritrova dal numero di serie
+                        trovato = next((t for t in cerca_chiavette(2.0) if t["serie"] == c["serie"]), None)
+                        if trovato and trovato["ip"] != c.get("ip"):
+                            scrivi_riservato(FILE_INVERTER, dict(conf_inverter(), ip=trovato["ip"]))
+                    if ora - inverter_vivo["guasto_da"] > 300 and not inverter_vivo["avvisato"]:
+                        inverter_vivo["avvisato"] = True
+                        annota("avvisi", "L'inverter non risponde: l'Energia usa lo Shelly")
+        except Exception as e:
+            print("Errore nella lettura dell'inverter:", repr(e), flush=True)
+        inverter_sveglia.wait(attesa)
+        inverter_sveglia.clear()
+
+
+# ---- quello che le schermate mostrano quando i dati arrivano dall'inverter
+def nomi_impianto(canali):
+    scelti = conf_inverter().get("nomi") or {}
+    pinza = lambda si: next((c["nome"] for c in canali if si(c) and not c["nome"].startswith("Canale ") and " · " not in c["nome"]), None)
+    return {"casa": scelti.get("casa") or leggi_json(FILE_ENERGIA, {}).get("nomi", {}).get("casa") or "Casa",
+            "fv": scelti.get("fv") or pinza(lambda c: c["fv"]) or "Fotovoltaico",
+            "rete": scelti.get("rete") or pinza(lambda c: c["tipo"] in RETE) or "Rete",
+            "batt": scelti.get("batt") or "Batteria"}
+
+
+def somme_impianto(periodo, indietro=0):
+    primo, dopo = periodo_energia(periodo, indietro)[:2]
+    somma = [0.0] * 6
+    for v in ore_impianto(time.mktime(primo.timetuple()), time.mktime(dopo.timetuple())).values():
+        somma = [x + y for x, y in zip(somma, v)]
+    return dict(zip(IMPIANTO, (x / 1000 for x in somma)))
+
+
+def grafico_impianto(periodo, indietro):
+    a, b, titolo, etichette, colonna = periodo_energia(periodo, indietro)
+    serie = {k: [0.0] * len(etichette) for k in IMPIANTO}
+    for h, v in ore_impianto(time.mktime(a.timetuple()), time.mktime(b.timetuple())).items():
+        i = colonna(time.localtime(h))
+        for k, wh in zip(IMPIANTO, v):
+            serie[k][i] += wh / 1000
+    tondi = lambda v: [round(x, 3) for x in v]
+    return {"titolo": titolo, "etichette": etichette, "serie": [tondi(serie["casa"]), tondi(serie["pv"])],
+            "prel": tondi(serie["prel"]), "imm": tondi(serie["imm"]), "car": tondi(serie["car"]), "sca": tondi(serie["sca"])}
+
+
+def energia_dall_inverter(periodo, indietro, canali):
+    m = inverter_vivo["misure"]
+    nomi = nomi_impianto(canali)
+    totali = {p: somme_impianto(p) for p in ("giorno", "settimana", "mese", "anno")}
+    tondo = lambda v: None if v is None else round(v)
+    rete = tondo(m.get("rete"))
+    elenco = [{"k": "inv:casa", "s": "inverter", "nome": nomi["casa"], "fv": False, "calcolata": True, "inverter": True,
+               "watt": tondo(m.get("casa")), "volt": None, "muto": False, "totali": {p: round(t["casa"], 3) for p, t in totali.items()}},
+              {"k": "inv:fv", "s": "inverter", "nome": nomi["fv"], "fv": True, "inverter": True, "watt": tondo(m.get("pv")), "volt": None,
+               "muto": False, "totali": {p: round(t["pv"], 3) for p, t in totali.items()}}]
+    batteria = None
+    if m.get("perc") is not None:
+        batteria = {"k": "inv:batt", "nome": nomi["batt"], "perc": m["perc"], "watt": tondo(m.get("batt")), "temp": m.get("temp"),
+                    "totali": {p: {"car": round(t["car"], 3), "sca": round(t["sca"], 3)} for p, t in totali.items()}}
+    return {"fonte": "inverter", "canali": elenco, "batteria": batteria,
+            "rete": {"k": "inv:rete", "s": "inverter", "nome": nomi["rete"], "watt": rete, "volt": m.get("volt"), "muto": False,
+                     "totali": {p: {"prel": round(t["prel"], 3), "imm": round(t["imm"], 3)} for p, t in totali.items()}},
+            "grafico": grafico_impianto(periodo, indietro)}
+
+
+def inverter_fresco():
+    return bool(inverter_vivo["misure"]) and time.time() - inverter_vivo["quando"] < 45
+
+
+def csv_impianto(periodo, indietro=0):
+    (prezzo, prezzo_fv), nomi = prezzi_energia(), nomi_impianto(canali_energia())
+    if periodo == "tutto":
+        with energia_blocco:
+            with contextlib.closing(archivio()) as db:
+                primi = [db.execute("SELECT MIN(ora) FROM impianto").fetchone()[0], db.execute("SELECT MIN(ora) FROM ore").fetchone()[0]]
+        a, b = min([x for x in primi if x] + [int(time.time())]), int(time.time()) + ORA
+    else:
+        primo, dopo = periodo_energia(periodo, indietro)[:2]
+        a, b = time.mktime(primo.timetuple()), time.mktime(dopo.timetuple())
+    uscita = io.StringIO()
+    foglio = csv.writer(uscita, delimiter=";")
+    casa, fv, rete, batt = (nel_foglio(nomi[k]) for k in ("casa", "fv", "rete", "batt"))
+    foglio.writerow(["Data", "Ora", casa + " (kWh)", fv + " (kWh)", rete + " prelevati (kWh)", rete + " immessi (kWh)",
+                     batt + " caricati (kWh)", batt + " usati (kWh)"]
+                    + (["Costo prelevati (€)"] if prezzo else []) + (["Ricavo immessi (€)"] if prezzo_fv else []))
+    numero = lambda v, n=3: f"{v:.{n}f}".replace(".", ",")
+    for h, v in sorted(ore_impianto(a, b).items()):
+        t, (pv, ca, su, giu, car, sca) = time.localtime(h), [x / 1000 for x in v]
+        foglio.writerow([time.strftime("%d/%m/%Y", t), time.strftime("%H:%M", t)] + [numero(x) for x in (ca, pv, su, giu, car, sca)]
+                        + ([numero(su * prezzo, 4)] if prezzo else []) + ([numero(giu * prezzo_fv, 4)] if prezzo_fv else []))
+    return "\ufeff" + uscita.getvalue()
+
+
+def testo_impianto(periodo, indietro):
+    (prezzo, prezzo_fv), nomi = prezzi_energia(), nomi_impianto(canali_energia())
+    g = grafico_impianto(periodo, indietro)
+
+    def scritta(nome, kwh, costa=None):
+        return f"{nome}: " + f"{kwh:.2f} kWh".replace(".", ",") + (f" ({kwh * costa:.2f} €)".replace(".", ",") if costa else "")
+    return g["titolo"], [f"Energia: {g['titolo']}", "", scritta(nomi["casa"], sum(g["serie"][0])), scritta(nomi["fv"], sum(g["serie"][1])), "",
+                         scritta(nomi["rete"] + ", prelevati", sum(g["prel"]), prezzo), scritta(nomi["rete"] + ", immessi", sum(g["imm"]), prezzo_fv),
+                         scritta(nomi["batt"] + ", caricati", sum(g["car"])), scritta(nomi["batt"] + ", usati", sum(g["sca"]))]
+
+
 # ---------------------------------------------------------------- email
 FILE_EMAIL = CARTELLA / "email.json"      # server di posta: la password resta qui, non va mai nel browser
 RIEPILOGHI = ("mai", "giorno", "settimana", "mese")
@@ -3619,6 +4235,12 @@ def invia_email(oggetto, testo, allegato=None, nome_file=""):
 
 
 def manda_consumi(periodo, indietro):
+    if inverter_scelto():
+        titolo, righe = testo_impianto(periodo, indietro)
+        primo = periodo_energia(periodo, indietro)[0]
+        invia_email(f"{nome_pannello()}: consumi {titolo}", "\n".join(righe + ["", "In allegato il dettaglio ora per ora."]),
+                    csv_impianto(periodo, indietro), f"consumi-{periodo}-{primo}.csv")
+        return
     canali = canali_energia()
     if not canali:
         raise RuntimeError("Non ci sono ancora consumi da inviare")
@@ -7102,6 +7724,13 @@ class Periodo(BaseModel):
     indietro: int = 0
 
 
+class SceltaInverter(BaseModel):
+    fonte: str = "inverter"
+    marca: str = ""
+    ip: str = ""
+    serie: int = 0
+
+
 class Posta(BaseModel):
     server: str
     porta: int = 465
@@ -7115,6 +7744,12 @@ class Posta(BaseModel):
 @app.get("/api/energia")
 def api_energia(periodo: str = "giorno", indietro: int = 0):
     canali, ora = canali_energia(), time.time()
+    if inverter_scelto() and inverter_fresco():
+        prezzo, prezzo_fv = prezzi_energia()
+        return dict(energia_dall_inverter(periodo, indietro, canali), prezzo=prezzo, prezzo_fv=prezzo_fv, riserva=False,
+                    pinze=[{"k": c["k"], "nome": c["nome"], "tipo": c["tipo"], "partenza": c["partenza"], "auto": c["auto"]} for c in canali],
+                    shelly=bool(righe_shelly()), email=bool(leggi_json(FILE_EMAIL, {}).get("server")),
+                    recupero={k: energia_stato[k] for k in ("in_corso", "messaggio", "errore")})
     totali = {p: totali_energia(p) for p in ("giorno", "settimana", "mese", "anno")}
     rete = [c for c in canali if c["tipo"] in RETE]
 
@@ -7155,6 +7790,7 @@ def api_energia(periodo: str = "giorno", indietro: int = 0):
     prezzo, prezzo_fv = prezzi_energia()
     return {"canali": elenco, "rete": scambio, "pinze": [{"k": c["k"], "nome": c["nome"], "tipo": c["tipo"], "partenza": c["partenza"], "auto": c["auto"]} for c in canali],
             "grafico": grafico_energia(periodo, indietro, canali), "prezzo": prezzo, "prezzo_fv": prezzo_fv,
+            "fonte": "shelly", "batteria": None, "riserva": inverter_scelto(),
             "shelly": bool(righe_shelly()), "email": bool(leggi_json(FILE_EMAIL, {}).get("server")),
             "recupero": {k: energia_stato[k] for k in ("in_corso", "messaggio", "errore")}}
 
@@ -7185,6 +7821,13 @@ def api_tipo_pinza(t: TipoPinza, x_casa: str = Header(default="")):
 @app.post("/api/energia/nome")
 def api_nome_pinza(n: NomePinza, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
+    if n.k in ("inv:casa", "inv:fv", "inv:rete", "inv:batt"):
+        with energia_blocco:
+            conf = conf_inverter()
+            nomi = dict(conf.get("nomi") or {})
+            nomi[n.k[4:]] = " ".join(n.nome.split())[:30]
+            scrivi_riservato(FILE_INVERTER, dict(conf, nomi={k: v for k, v in nomi.items() if v}))
+        return {"ok": True}
     canali = canali_energia()
     if n.k not in {c["k"] for c in canali} | {c["k"] for c in vista_energia(canali)}:
         raise HTTPException(404, "questa pinza non c'è più")
@@ -7213,12 +7856,84 @@ def api_prezzo(p: Prezzo, x_casa: str = Header(default="")):
     return {"ok": True}
 
 
+def indirizzo_di_casa(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.version == 4 and (a.is_private or a.is_loopback)
+
+
+def controlla_scelta(x):
+    marca = next((m for m in MARCHE if m["k"] == x.marca), None)
+    if not marca or not marca["pronta"]:
+        raise HTTPException(400, "questa marca non è ancora disponibile")
+    if not indirizzo_di_casa(x.ip):
+        raise HTTPException(400, "scrivi l'indirizzo dell'inverter nella rete di casa, per esempio 192.168.1.50")
+    if not 0 <= x.serie <= 0xFFFFFFFF:
+        raise HTTPException(400, "numero di serie non valido")
+    return marca
+
+
+def prova_lettura(x):
+    controlla_scelta(x)
+    with inverter_linea:
+        lettore = lettore_inverter(x.marca, x.ip, x.serie)
+        try:
+            return lettore.leggi()
+        except (OSError, ValueError, IndexError, DatoAssente) as e:
+            raise HTTPException(502, "Lettura non riuscita: " + perche_non_risponde(e))
+        finally:
+            lettore.chiudi()
+
+
+@app.get("/api/inverter")
+def api_inverter():
+    c, quando = conf_inverter(), inverter_vivo["quando"]
+    return {"fonte": "inverter" if inverter_scelto() else "shelly", "marca": c.get("marca", ""), "ip": c.get("ip", ""), "serie": c.get("serie") or 0,
+            "marche": MARCHE, "ok": inverter_scelto() and inverter_fresco(), "da": round(time.time() - quando) if quando else None,
+            "errore": inverter_vivo["errore"]}
+
+
+@app.post("/api/inverter/cerca")
+def api_inverter_cerca(x: SceltaInverter, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    return {"trovati": cerca_inverter(x.marca)[:12]}
+
+
+@app.post("/api/inverter/salva")
+def api_inverter_salva(x: SceltaInverter, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    if x.fonte != "inverter":
+        scrivi_riservato(FILE_INVERTER, dict(conf_inverter(), fonte="shelly"))
+        inverter_sveglia.set()
+        annota("impostazioni", "Energia: dati dallo Shelly")
+        return {"ok": True}
+    m = prova_lettura(x)                      # si salva solo quello che si riesce a leggere
+    prima = conf_inverter()
+    nuovo = {"fonte": "inverter", "marca": x.marca, "ip": x.ip, "serie": m.get("serie") or x.serie, "modo": m.get("modo", ""),
+             "nomi": prima.get("nomi") or {}}
+    with energia_blocco:
+        if (prima.get("marca"), prima.get("serie"), prima.get("ip")) != (nuovo["marca"], nuovo["serie"], nuovo["ip"]) and prima.get("marca"):
+            inv_ultimi.clear()                # un altro inverter: i suoi contatori ripartono da zero
+            with contextlib.closing(archivio()) as db, db:
+                db.execute("DELETE FROM impianto_ultimi")
+        scrivi_riservato(FILE_INVERTER, nuovo)
+    registra_impianto(m)
+    inverter_vivo.update(quando=time.time(), misure=m, errore="", guasto_da=0, avvisato=False)
+    inverter_sveglia.set()
+    annota("impostazioni", "Energia: dati dall'inverter " + next(k["nome"] for k in MARCHE if k["k"] == x.marca))
+    tondo = lambda v: None if v is None else round(v)
+    return {"ok": True, "pv": tondo(m.get("pv")), "casa": tondo(m.get("casa")), "rete": tondo(m.get("rete")), "batt": tondo(m.get("batt")),
+            "perc": m.get("perc"), "serie": nuovo["serie"]}
+
+
 @app.get("/api/energia/csv")
 def api_csv(periodo: str = "tutto", indietro: int = 0):
     if periodo not in ("tutto", "giorno", "settimana", "mese", "anno"):
         raise HTTPException(400, "periodo non valido")
     nome = "consumi-tutto.csv" if periodo == "tutto" else f"consumi-{periodo}-{periodo_energia(periodo, indietro)[0]}.csv"
-    return Response(csv_consumi(periodo, indietro), media_type="text/csv; charset=utf-8",
+    return Response((csv_impianto if inverter_scelto() else csv_consumi)(periodo, indietro), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{nome}"'})
 
 
@@ -9445,7 +10160,7 @@ SCHERMO_EXTRA = r"""<style>
  /* configurazioni: restano su telefono e computer */
  html[data-tocco] #barra-stanze,html[data-tocco] #vista .impianto,html[data-tocco] .btn.associa,
  html[data-tocco] .al-apri,html[data-tocco] #al-impostazioni,
- html[data-tocco] .al-ordina,html[data-tocco] .en-matita,html[data-tocco] #en-file,html[data-tocco] #en-costo{display:none!important}
+ html[data-tocco] .al-ordina,html[data-tocco] .en-matita,html[data-tocco] #en-file,html[data-tocco] #en-costo,html[data-tocco] #en-fonte{display:none!important}
  html[data-tocco] .btn{min-height:52px;min-width:52px}
  html[data-tocco] .modi .btn{flex:1}
  html[data-tocco] .gg{min-height:48px;font-size:15px}
@@ -12219,6 +12934,20 @@ PAGINA = """<!doctype html>
 .sc-riparto .rp-barra{display:flex;height:16px;border-radius:8px;overflow:hidden;background:rgba(128,128,128,.28)}
 .sc-riparto .rp-barra i{display:block;height:100%;transition:width .9s ease}
 .sc-riparto .rp-barra i.sole{background:var(--rp-sole)}
+.sc-riparto .rp-barra i.batt,.sc-riparto .rp-voci span.batt::before{background:var(--rp-batt,#5ac8ff)}
+.sc-porcellana .sc-riparto,.sc-serbatoi .sc-riparto{--rp-batt:#0284c7}
+.sc-batteria{display:grid;grid-template-columns:auto auto minmax(80px,1fr) auto;align-items:center;gap:6px 18px;box-sizing:border-box;margin:0 12px 10px;padding:10px 18px;border-radius:18px;line-height:1.25;text-align:left;text-transform:none;letter-spacing:0;background:var(--co-bg,var(--card));color:var(--co-testo,inherit);border:var(--co-bordo,1px solid var(--bordo-card));box-shadow:var(--co-ombra,none)}
+.sc-batteria[hidden]{display:none}
+.sc-batteria strong{font-size:18px} .sc-batteria b{font-size:28px;font-weight:800} .sc-batteria span{font-size:17px;font-weight:700;white-space:nowrap}
+.sc-batteria small{grid-column:1/-1;font-size:14px;font-weight:700;color:var(--co-muto,var(--muto))}
+.sc-batteria .ba-barra{height:16px;border-radius:8px;overflow:hidden;background:rgba(128,128,128,.28)}
+.sc-batteria .ba-barra i{display:block;height:100%;background:#38b6f1;transition:width .9s ease}
+.sc-tutto.stretto .sc-batteria{grid-template-columns:auto auto minmax(40px,1fr);margin:0 8px 8px;padding:8px 12px} .sc-tutto.stretto .sc-batteria span{grid-column:1/-1}
+#pinze>.sc-batteria{grid-column:1/-1;flex:1 1 100%;margin:0;background:var(--card);border:1px solid var(--bordo-card);border-radius:12px;padding:14px 16px}
+.en-nome-pinza.batt i{background:#38b6f1}
+.en-avviso{border-left:4px solid #e0a100;font-weight:700} .en-avviso[hidden]{display:none}
+.fo-esito{margin-top:10px;display:flex;flex-direction:column;gap:8px;align-items:flex-start} .fo-esito:empty{display:none}
+#en-fonte .azioni{margin-top:12px}
 .sc-riparto .rp-barra i.rete{background:var(--rp-rete)}
 .sc-riparto .rp-barra i.via{background:var(--rp-via)}
 .sc-riparto .rp-voci{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:16px}
@@ -12227,6 +12956,9 @@ PAGINA = """<!doctype html>
 .sc-riparto .rp-voci span.via::before{background:var(--rp-via)}
 .sc-riparto .rp-voci b{font-size:19px;font-weight:800;white-space:nowrap}
 .sc-riparto .rp-voci em{font-style:normal;font-weight:700;opacity:.85}
+.sc-flusso .batt .fl-punti{stroke:#5ac8ff} .sc-flusso .batt .fl-cerchio,.sc-flusso .batt .fl-icona{stroke:#5ac8ff} .sc-flusso .batt .fl-nome,.sc-flusso .batt .fl-titolo{fill:#7fd4ff}
+.sc-flusso .fl-valore.piccolo{font-size:45px} .sc-flusso .fl-nome.piccolo{font-size:19px}
+.sc-flusso .fl-carta.batt{background:linear-gradient(90deg,rgba(90,200,255,.24),rgba(90,200,255,.05))} .sc-flusso .fl-carta.batt small{color:#9bdcff}
 .sc-flusso .sc-riparto{margin:0 auto;width:auto;align-self:stretch;padding:0 20px;--rp-sole:#45d995;--rp-rete:#ffc857;--rp-via:#ffc857}
 .sc-flusso .fl-pillola rect{fill:#0f1628;stroke:#45d995;stroke-width:3}
 .sc-flusso .fl-pillola.rete rect{stroke:#ffc857}
@@ -12523,11 +13255,11 @@ PAGINA = """<!doctype html>
 .sc-tutto.stretto .co-riga{flex-direction:column;align-items:stretch;gap:1px}
 .sc-tutto.stretto .co-voce{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:baseline;gap:6px}
 .sc-tutto.stretto .co-voce b,.sc-tutto.stretto .co-voce.ricavati b{font-size:17px}
-.en-s-flusso .sc-costi{--co-bg:#182238;--co-testo:#eef3fd;--co-muto:#a8b5d2;--co-g:#ffd27a;--co-v:#5ee6ab;--co-bordo:1px solid rgba(150,175,235,.16)}
-.en-s-serbatoi .sc-costi{--co-bg:#fff;--co-testo:#14213d;--co-muto:#4a5266;--co-g:#8a5a00;--co-v:#047857;--co-bordo:0;--co-ombra:0 10px 20px -16px rgba(20,33,61,.45)}
-.en-s-porcellana .sc-costi{--co-bg:#eef1f5;--co-testo:#1f2937;--co-muto:#4b5563;--co-g:#8a5a00;--co-v:#047857;--co-bordo:0;--co-ombra:4px 4px 10px #cbd2dc,-4px -4px 10px #fff}
-.en-s-contatore .sc-costi{--co-bg:#1d1914;--co-testo:#f6ecd9;--co-muto:#cdbb98;--co-g:#ffd166;--co-v:#7fdca8;--co-bordo:1px solid #4a3f2e}
-.en-s-led .sc-costi{--co-bg:#0b0d12;--co-testo:#fff;--co-muto:#c6ccda;--co-g:#ffd166;--co-v:#3dff9a;--co-bordo:2px solid #262b36}
+.en-s-flusso .sc-costi,.en-s-flusso .sc-batteria{--co-bg:#182238;--co-testo:#eef3fd;--co-muto:#a8b5d2;--co-g:#ffd27a;--co-v:#5ee6ab;--co-bordo:1px solid rgba(150,175,235,.16)}
+.en-s-serbatoi .sc-costi,.en-s-serbatoi .sc-batteria{--co-bg:#fff;--co-testo:#14213d;--co-muto:#4a5266;--co-g:#8a5a00;--co-v:#047857;--co-bordo:0;--co-ombra:0 10px 20px -16px rgba(20,33,61,.45)}
+.en-s-porcellana .sc-costi,.en-s-porcellana .sc-batteria{--co-bg:#eef1f5;--co-testo:#1f2937;--co-muto:#4b5563;--co-g:#8a5a00;--co-v:#047857;--co-bordo:0;--co-ombra:4px 4px 10px #cbd2dc,-4px -4px 10px #fff}
+.en-s-contatore .sc-costi,.en-s-contatore .sc-batteria{--co-bg:#1d1914;--co-testo:#f6ecd9;--co-muto:#cdbb98;--co-g:#ffd166;--co-v:#7fdca8;--co-bordo:1px solid #4a3f2e}
+.en-s-led .sc-costi,.en-s-led .sc-batteria{--co-bg:#0b0d12;--co-testo:#fff;--co-muto:#c6ccda;--co-g:#ffd166;--co-v:#3dff9a;--co-bordo:2px solid #262b36}
 #pinze>.sc-costi{grid-column:1/-1;flex:1 1 100%;padding:0;container-type:inline-size}
 @media (max-width:1150px){#pinze>.sc-costi{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){#pinze>.sc-costi .co-riga{flex-direction:column;align-items:stretch} #pinze>.sc-costi .co-voce{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:baseline;gap:6px} #pinze>.sc-costi .co-voce b{font-size:17px}}
@@ -17720,7 +18452,10 @@ function modelloEnergia(j, vista){
     return v.length ? somma(v.map(c=>f && !rete ? Math.abs(c.watt) : c.watt)) : null;
   };
   const wc = usa ? watt(false) : null, wp = fv ? watt(true) : null;
-  const netto = usa && fv && wc!==null && wp!==null ? wp-wc : null;
+  const dalVivo = !rete || rete.muto || rete.watt===null || rete.watt===undefined ? null : rete.watt;
+  // l'inverter dice lui quanto passa dalla rete; con le pinze lo si ricava
+  const netto = j.fonte==="inverter" && dalVivo!==null ? -dalVivo : usa && fv && wc!==null && wp!==null ? wp-wc : null;
+  const b = j.batteria || null;
   const kc = somma(d.cons), kp = somma(d.prod), per = vista.periodo, adesso = new Date();
   const prel = rete ? somma(j.grafico.prel) : null, imm = rete ? somma(j.grafico.imm) : null;
   const quando = vista.indietro ? "nel periodo" : {giorno:"oggi", settimana:"questa settimana", mese:"questo mese", anno:"quest’anno"}[per];
@@ -17730,8 +18465,9 @@ function modelloEnergia(j, vista){
   for(const [k] of PERIODI) totali[k] = {c: somma(voci.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(voci.filter(x=>x.fv).map(x=>x.totali[k])),
     r: rete && rete.totali ? rete.totali[k].prel : 0, i: rete && rete.totali ? rete.totali[k].imm : 0};
   // con la pinza sul contatore gli euro contano su quello che passa dalla rete, non su tutta la casa
-  const wr = !rete ? null : rete.muto || rete.watt===null || rete.watt===undefined ? null : rete.watt;
-  return {usa, fv, rete, wc, wp, wr, netto, kc, kp, prel, imm, al_kwh: {preso: j.prezzo||0, dato: j.prezzo_fv||0}, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
+  const wr = dalVivo;
+  const batt = b && {watt:b.watt, perc:b.perc, car:somma(j.grafico.car||[]), sca:somma(j.grafico.sca||[])};
+  return {batt, nBatt: b ? b.nome : "Batteria", usa, fv, rete, wc, wp, wr, netto, kc, kp, prel, imm, al_kwh: {preso: j.prezzo||0, dato: j.prezzo_fv||0}, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
     nSole: nomeDi(voci.filter(c=>c.fv), "Fotovoltaico"), nCasa: nomeDi(voci.filter(c=>!c.fv), "Casa"), nRete: rete ? nomeDi([rete], "Rete") : "Rete",
     verso: netto===null ? null : netto>=PARI ? "immette" : netto<=-PARI ? "preleva" : "pari",
     colonne: gruppi(j, d, "sopra"), prezzo: rete ? null : j.prezzo, prezzo_fv: rete ? null : j.prezzo_fv,
@@ -17740,6 +18476,16 @@ function modelloEnergia(j, vista){
       : fv && usa && j.prezzo && j.prezzo_fv ? kp*j.prezzo_fv-kc*j.prezzo : null};
 }
 function fraseAdesso(m){
+  if(m.batt){
+    const p = parti(m);
+    if(!p) return "In questo momento l’inverter non dà tutti i valori";
+    const da = [[p.sole,"dal fotovoltaico"],[p.batt,"dalla batteria"],[p.rete,"dalla rete"]].filter(x=>x[0]>=PARI);
+    let f = m.wc<PARI || !da.length ? "In questo momento la casa quasi non consuma" : da.length===1 ? "La casa usa "+nW(m.wc)+" W, "+da[0][1]
+      : "La casa usa "+nW(m.wc)+" W: "+da.map(x=>nW(x[0])+" W "+x[1]).join(", ");
+    if(m.batt.watt>=PARI) f += ". La batteria si carica";
+    if(p.via>=PARI) f += ". In rete vanno "+nW(p.via)+" W";
+    return f;
+  }
   if(m.usa && m.wc===null) return m.rete ? "Una delle pinze non risponde" : "La pinza dei consumi non risponde";
   if(m.usa && m.wc<0) return "Consumo negativo: se la pinza è sul contatore, sceglilo in «Prezzi e canali»";
   if(!m.fv) return m.rete && m.wc===0 ? "La casa non consuma" : "La casa sta consumando "+nW(m.wc)+" W";
@@ -17759,22 +18505,27 @@ const euroDiff = m => m.euro===null ? "" : (Math.abs(m.euro)<0.005 ? "" : m.euro
 function parti(m){
   if(!m.usa || !m.fv || m.wc===null || m.wp===null || m.wc<0) return null;
   const sole = Math.max(0, Math.min(m.wp, m.wc));
-  return {sole, rete: Math.max(0, m.wc-sole), via: Math.max(0, m.wp-m.wc)};
+  if(m.batt){
+    const batt = Math.max(0, Math.min(-(m.batt.watt||0), m.wc-sole));
+    return {sole, batt, rete: Math.max(0, m.wc-sole-batt), via: Math.max(0, -(m.wr||0))};
+  }
+  return {sole, batt: 0, rete: Math.max(0, m.wc-sole), via: Math.max(0, m.wp-m.wc)};
 }
 function riparto(){
   const box = el("div","","sc-riparto"), testa = el("div","","rp-testa"), chi = el("span"), quanto = el("strong"), barra = el("div","","rp-barra"), voci = el("div","","rp-voci");
   const pezzo = classe => {const i = el("i","",classe), s = el("span","",classe), n = el("b"), da = el("em"); metti(s, n, da); barra.append(i); voci.append(s); return {i, s, n, da}};
-  const sole = pezzo("sole"), rete = pezzo("rete"), via = pezzo("via");
+  const sole = pezzo("sole"), batt = pezzo("batt"), rete = pezzo("rete"), via = pezzo("via");
   metti(testa, chi, quanto); metti(box, testa, barra, voci);
   return {box, aggiorna(m){
     const p = parti(m); vedi(box, !!p); if(!p) return false;
     scritto(chi, m.nCasa+" adesso"); scritto(quanto, nW(m.wc)+" W");
-    const immette = p.via>=PARI, tutto = Math.max(1, p.sole+p.rete+(immette?p.via:0));
+    const immette = p.via>=PARI, tutto = Math.max(1, p.sole+p.batt+p.rete+(immette?p.via:0));
     const metti1 = (q, w, testo, si) => {
       vedi(q.s, si); scritto(q.n, nW(w)+" W"); scritto(q.da, " "+testo);
       q.i.style.width = (si ? w/tutto*100 : 0).toFixed(1)+"%";
     };
     metti1(sole, p.sole, "da "+corto(m.nSole,18), true);
+    metti1(batt, p.batt, "dalla batteria", !!m.batt && p.batt>=PARI);
     metti1(rete, p.rete, m.rete ? "da "+corto(m.nRete,18) : "dalla rete", !immette);
     metti1(via, p.via, "vanno in rete", immette);
     return true;
@@ -17812,6 +18563,20 @@ function fasciaCosti(){
     }
     // quando le cifre diventano lunghe si stringono i caratteri
     for(const {riga} of celle){riga.classList.remove("stretta"); riga.classList.toggle("stretta", riga.clientWidth>0 && riga.scrollWidth>riga.clientWidth+1)}
+    return true;
+  }};
+}
+
+// la batteria, per le grafiche che non la disegnano nel flusso
+function fasciaBatteria(){
+  const box = el("div","","sc-batteria"), chi = el("strong"), perc = el("b"), barra = el("div","","ba-barra"), pieno = el("i"), stato = el("span"), oggi = el("small");
+  barra.append(pieno); metti(box, chi, perc, barra, stato, oggi);
+  return {box, aggiorna(m){
+    vedi(box, !!m.batt); if(!m.batt) return false;
+    const w = m.batt.watt;
+    scritto(chi, m.nBatt); scritto(perc, m.batt.perc+"%"); pieno.style.width = Math.max(0, Math.min(100, m.batt.perc))+"%";
+    scritto(stato, w===null ? "" : w>=PARI ? "si carica con "+nW(w)+" W" : w<=-PARI ? "sta dando "+nW(-w)+" W" : "ferma");
+    scritto(oggi, m.quando[0].toUpperCase()+m.quando.slice(1)+": caricati "+nK(m.batt.car)+" kWh, usati "+nK(m.batt.sca)+" kWh");
     return true;
   }};
 }
@@ -17894,10 +18659,40 @@ function colonneEnergia(tipo, W, H){
 const passoPassi = {giorno:"Ora per ora", settimana:"Giorno per giorno", mese:"Giorno per giorno", anno:"Mese per mese"};
 
 // ---- 1. Flusso vivo: sole, casa e rete, con i puntini che corrono
-function scenaFlusso(largo, finta){
+function flussoConBatteria(svg, n, alone, filo){
+  alone("b","#5ac8ff",.46);
+  const sc = filo("M505 140C600 150 680 178 680 230","sole"), sb = filo("M424 192L424 396","sole"), sd = filo("M343 140C248 150 168 178 168 230","sole"),
+    rc = filo("M258 322L590 322","rete"), bc = filo("M488 422C540 406 584 400 614 388","batt"), rb = filo("M234 388C264 400 308 406 360 422","rete");
+  const icone = {casa:"M-21 0l21-18 21 18M-15-4v22h30v-22", rete:"M-12 16l12-34 12 34M-8 4h16M-16-8h32M-20-16h40",
+    sole:"M-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M0-21v5M0 16v5M-21 0h5M16 0h5M-15-15l4 4M11 11l4 4M15-15l-4 4M-11 11l-4 4",
+    batt:"M-24-12h42v24h-42zM23-5v10M-16-5v10M-7-5v10M2-5v10"};
+  const nodo = (classe, x, y, sfumatura, aDestra) => {
+    const g = sv("g",{class:"fl-nodo "+classe});
+    const valore = sv("text",{x, y:y+18, "text-anchor":"middle", class:"fl-valore piccolo"}), nome = sv("text",{x, y:y+50, "text-anchor":"middle", class:"fl-nome piccolo"});
+    const titolo = sv("text", aDestra ? {x:x+108, y:y+12, "text-anchor":"start", class:"fl-titolo"} : {x, y:y+132, "text-anchor":"middle", class:"fl-titolo"});
+    metti(g, sv("circle",{cx:x, cy:y, r:132, fill:"url(#"+n+sfumatura+")", class:"fl-alone"}), sv("circle",{cx:x, cy:y, r:90, class:"fl-cerchio"}),
+      sv("path",{d:icone[classe], class:"fl-icona", transform:"translate("+x+" "+(y-50)+")"}), valore, nome, titolo);
+    svg.append(g); return {g, valore, nome, titolo};
+  };
+  const sole = nodo("sole",424,102,"s",true), rete = nodo("rete",168,322,"r"), casa = nodo("casa",680,322,"c"), batt = nodo("batt",424,486,"b",true);
+  const corre = (f, si) => f.classList.toggle("fermo", !si);
+  return m => {
+    const p = parti(m), w = m.batt.watt, carica = w!==null && w>=PARI, scarica = w!==null && w<=-PARI;
+    const preso = m.wr!==null && m.wr>=PARI, dato = m.wr!==null && m.wr<=-PARI, produce = m.wp!==null && m.wp>PARI;
+    scritto(sole.valore, nW(m.wp)); scritto(sole.nome, "W prodotti"); scritto(sole.titolo, corto(m.nSole,18));
+    scritto(casa.valore, nW(m.wc)); scritto(casa.nome, "W consumati"); scritto(casa.titolo, corto(m.nCasa,16));
+    scritto(rete.valore, nW(m.wr===null ? null : Math.abs(m.wr))); scritto(rete.nome, dato ? "W immessi" : preso ? "W prelevati" : "W in pari");
+    scritto(rete.titolo, corto(m.nRete,16));
+    scritto(batt.valore, m.batt.perc+"%"); scritto(batt.nome, carica ? "carica "+nW(w)+" W" : scarica ? "dà "+nW(-w)+" W" : "ferma");
+    scritto(batt.titolo, corto(m.nBatt,14));
+    corre(sc, !!p && p.sole>=PARI); corre(sb, produce && carica); corre(sd, produce && dato);
+    corre(rc, !!p && p.rete>=PARI); corre(bc, scarica); corre(rb, preso && carica && (m.wp||0)<w);
+  };
+}
+function scenaFlusso(largo, finta, conBatt){
   const radice = el("div","","sc sc-flusso "+(largo?"largo":"stretto")), n = "fl"+(++nScena), ctl = controlliEnergia(finta);
   const quadro = el("div","","fl-quadro"), frase = el("div","","fl-frase");
-  const svg = sv("svg",{viewBox:"0 0 848 572", width:"100%", role:"img", "aria-label":"Come si muove l'energia adesso"}), defs = sv("defs");
+  const svg = sv("svg",{viewBox:conBatt ? "0 0 848 584" : "0 0 848 572", width:"100%", role:"img", "aria-label":"Come si muove l'energia adesso"}), defs = sv("defs");
   const alone = (nome, colore, forza) => {
     const g = sv("radialGradient",{id:n+nome});
     metti(g, sv("stop",{offset:0, "stop-color":colore, "stop-opacity":forza}), sv("stop",{offset:1, "stop-color":colore, "stop-opacity":0}));
@@ -17910,6 +18705,7 @@ function scenaFlusso(largo, finta){
     metti(g, sv("path",{d, class:"fl-tubo"}), sv("path",{d, class:"fl-punti"}));
     svg.append(g); return g;
   };
+  const treCerchi = () => {
   // dal fotovoltaico (destra) alla casa (in alto), dal contatore (sinistra) alla casa, dal fotovoltaico al contatore
   const sc = filo("M670 320C658 260 598 212 492 168","sole"), sr = filo("M178 320C190 260 250 212 356 168","rete"), rc = filo("M568 424L280 424","via");
   const diretto = filo("M280 424L568 424","rete");          // senza fotovoltaico la casa sta di fronte al contatore
@@ -17930,17 +18726,8 @@ function scenaFlusso(largo, finta){
     metti(g, sv("rect",{x:x-70, y:y-23, width:140, height:46, rx:23}), t); svg.append(g);
     return (w, si) => {vedi(g, si && w>=PARI); scritto(t, nW(w)+" W")};
   };
-  const q1 = pillola(636,244,"sole"), q2 = pillola(424,424,"via"), q3 = pillola(212,244,"rete"), rip = riparto();
-  metti(quadro, svg, frase, rip.box);
-  const lato = el("div","","fl-lato");
-  const carta = classe => {const c = el("div","","fl-carta "+classe), t = el("small"), riga = el("div"), v = el("strong"), e = el("span"); metti(riga, v, e); metti(c, t, riga); return {c, t, v, e}};
-  const prod = carta("prod"), cons = carta("cons"), diff = carta("diff");
-  const mini = el("div","","fl-mini"), titoloMini = el("small"), graf = colonneEnergia("punti", 324, 140);
-  metti(mini, titoloMini, graf.box, graf.det);
-  metti(lato, ctl.periodi, ctl.giro, cons.c, diff.c, prod.c, mini);
-  metti(radice, quadro, lato);
-  return {nodo:radice, aggiorna(m){
-    ctl.aggiorna(m); graf.aggiorna(m); scritto(titoloMini, passoPassi[m.periodo]);
+  const q1 = pillola(636,244,"sole"), q2 = pillola(424,424,"via"), q3 = pillola(212,244,"rete");
+  return m => {
     vedi(sole.g, m.fv); vedi(casa.g, m.usa);
     const doppio = m.fv && m.usa, prelievo = m.fv ? (m.netto!==null && m.netto<=-PARI) : true;
     scritto(sole.valore, nW(m.wp)); scritto(sole.nome, m.wp<0 ? "W assorbiti" : "W prodotti"); scritto(sole.titolo, corto(m.nSole,20));
@@ -17955,10 +18742,26 @@ function scenaFlusso(largo, finta){
     corre(rc, m.fv && (!m.usa || !prelievo), m.usa ? m.verso==="immette" : m.wp>PARI);
     corre(diretto, !m.fv, m.wc>PARI);
     casa.g.setAttribute("transform", m.fv ? "" : "translate(248 290)");
-    scritto(frase, fraseAdesso(m)); frase.classList.toggle("guarda", daGuardare(m));
-    const p = parti(m); vedi(frase, !rip.aggiorna(m));
+    const p = parti(m);
     q1(p ? p.sole : 0, !!p); q2(p ? p.via : 0, !!p); q3(p ? p.rete : 0, !!p);
     svg.setAttribute("viewBox", m.fv ? "0 0 848 572" : "0 236 848 336");     // senza sole non resta un buco in alto
+  };
+  };
+  const muovi = conBatt ? flussoConBatteria(svg, n, alone, filo) : treCerchi(), rip = riparto();
+  metti(quadro, svg, frase, rip.box);
+  const lato = el("div","","fl-lato");
+  const carta = classe => {const c = el("div","","fl-carta "+classe), t = el("small"), riga = el("div"), v = el("strong"), e = el("span"); metti(riga, v, e); metti(c, t, riga); return {c, t, v, e}};
+  const prod = carta("prod"), cons = carta("cons"), diff = carta("diff"), acc = conBatt ? carta("batt") : null;
+  const mini = el("div","","fl-mini"), titoloMini = el("small"), graf = colonneEnergia("punti", 324, 140);
+  metti(mini, titoloMini, graf.box, graf.det);
+  metti(lato, ctl.periodi, ctl.giro, cons.c, diff.c, prod.c, ...(acc ? [acc.c] : []), mini);
+  metti(radice, quadro, lato);
+  return {nodo:radice, aggiorna(m){
+    ctl.aggiorna(m); graf.aggiorna(m); scritto(titoloMini, passoPassi[m.periodo]);
+    muovi(m);
+    scritto(frase, fraseAdesso(m)); frase.classList.toggle("guarda", daGuardare(m));
+    vedi(frase, !rip.aggiorna(m));
+    const doppio = m.fv && m.usa;
     vedi(prod.c, m.fv); vedi(cons.c, m.usa); vedi(diff.c, !!m.rete || doppio);
     scritto(prod.t, m.nSole+" "+m.quando); scritto(prod.v, nK(m.kp)+" kWh"); scritto(prod.e, m.rete ? "" : m.euroProd);
     scritto(cons.t, m.nCasa+" "+m.quando); scritto(cons.v, nK(m.kc)+" kWh"); scritto(cons.e, m.rete ? "" : m.euroCons);
@@ -17966,6 +18769,9 @@ function scenaFlusso(largo, finta){
       scritto(diff.t, m.nRete+" "+m.quando+", prelevati"+(euroDiff(m) ? " (saldo "+euroDiff(m)+")" : "")); scritto(diff.v, nK(m.prel)+" kWh");
       scritto(diff.e, "immessi "+nK(m.imm));
       diff.c.classList.toggle("meno", m.prel>m.imm);
+      if(acc && m.batt){
+        scritto(acc.t, m.nBatt+" "+m.quando+", caricati"); scritto(acc.v, nK(m.batt.car)+" kWh"); scritto(acc.e, "usati "+nK(m.batt.sca));
+      }
     }else{
       scritto(diff.t, "Differenza"); scritto(diff.v, conSegno(m.kp-m.kc)+" kWh"); scritto(diff.e, euroDiff(m));
       diff.c.classList.toggle("meno", m.kp<m.kc);
@@ -18255,16 +19061,18 @@ function disegnaScena(j){
   const box = $("#en-scena"), stile = stileEnergia();
   if(!box || !j) return;
   const W = $("#energia").clientWidth || 800, largo = W>=760 && !("tocco" in document.documentElement.dataset && innerHeight>innerWidth);
-  const usa = j.canali.some(c=>!c.fv), fv = j.canali.some(c=>c.fv), chiave = [stile,largo,usa,fv].join();
+  const usa = j.canali.some(c=>!c.fv), fv = j.canali.some(c=>c.fv), conBatt = !!j.batteria, chiave = [stile,largo,usa,fv,conBatt].join();
   if(box.dataset.chiave!==chiave){
     box.dataset.chiave = chiave; box.className = "en-s-"+stile; box.largo = largo;
-    box.scena = SCENE_ENERGIA[stile](largo);
+    box.scena = SCENE_ENERGIA[stile](largo, false, conBatt);
     box.scena.costi = fasciaCosti();
-    box.scena.tutto = metti(el("div","","sc-tutto "+(largo?"largo":"stretto")), box.scena.nodo, box.scena.costi.box);
+    box.scena.acc = conBatt && stile!=="flusso" ? fasciaBatteria() : null;
+    box.scena.tutto = metti(el("div","","sc-tutto "+(largo?"largo":"stretto")), box.scena.nodo, ...(box.scena.acc ? [box.scena.acc.box] : []), box.scena.costi.box);
     box.replaceChildren(box.scena.tutto);
   }
   const m = modelloEnergia(j, vistaEnergia);
   box.scena.aggiorna(m); box.scena.costi.aggiorna(m);
+  if(box.scena.acc) box.scena.acc.aggiorna(m);
   pinzeSotto(j);
   adattaScena();
 }
@@ -18277,7 +19085,7 @@ function pinzeSotto(j){
   const piu = !!j.rete || j.canali.filter(c=>!c.fv).length>1 || j.canali.filter(c=>c.fv).length>1;
   box.classList.toggle("solo-nomi", !piu);
   const impronta = JSON.stringify([j.rete && [j.rete.nome, j.rete.watt===null?null:Math.round(j.rete.watt)],
-    j.canali.map(c=>[c.k,c.nome,c.fv,c.muto, c.watt===null?null:Math.round(c.watt)])]);
+    j.canali.map(c=>[c.k,c.nome,c.fv,c.muto, c.watt===null?null:Math.round(c.watt)]), j.batteria && [j.batteria.nome, j.batteria.perc, j.batteria.watt]]);
   if(box.dataset.impronta===impronta) return;
   box.dataset.impronta = impronta;
   const voce = (classe, c, testo) => {
@@ -18287,7 +19095,9 @@ function pinzeSotto(j){
     return d;
   };
   box.replaceChildren(...(j.rete ? [voce("rete", j.rete, j.rete.muto ? "non risponde" : scambioW(j.rete.watt))] : []),
-    ...pinzeInOrdine(j).map(c=>voce(c.fv?"fv":"cons", c, c.muto ? "non risponde" : c.watt===null ? "—" : nW(c.fv && !j.rete ? Math.abs(c.watt) : c.watt)+" W")));
+    ...pinzeInOrdine(j).map(c=>voce(c.fv?"fv":"cons", c, c.muto ? "non risponde" : c.watt===null ? "—" : nW(c.fv && !j.rete ? Math.abs(c.watt) : c.watt)+" W")),
+    ...(j.batteria ? [voce("batt", {k:j.batteria.k, nome:j.batteria.nome, inverter:true}, j.batteria.perc+"%"+(j.batteria.watt===null ? "" : j.batteria.watt>=PARI ? ", si carica con "+nW(j.batteria.watt)+" W"
+      : j.batteria.watt<=-PARI ? ", sta dando "+nW(-j.batteria.watt)+" W" : ", ferma"))] : []));
 }
 // le anteprime in Impostazioni: la grafica vera, in piccolo, con numeri di prova
 function anteprimaEnergia(stile){
@@ -18322,6 +19132,66 @@ let vistaEnergia = {periodo:"giorno", indietro:0}, energiaUltima = null, energia
 const inKwh = v => v.toLocaleString("it-IT",{maximumFractionDigits: v<10?2:1})+" kWh";
 const inEuro = v => v.toLocaleString("it-IT",{style:"currency", currency:"EUR"});
 const conCosto = (kwh, prezzo) => inKwh(kwh)+(prezzo ? " ("+inEuro(kwh*prezzo)+")" : "");
+function riquadroFonte(){
+  const r = el("div","","riquadro"); r.id = "en-fonte";
+  const fonte = scelte([["shelly","Shelly (le pinze)"],["inverter","Inverter del fotovoltaico"]]), marca = el("select"), ip = el("input"), serie = el("input");
+  fonte.id = "fo-fonte"; marca.id = "fo-marca"; ip.id = "fo-ip"; serie.id = "fo-serie";
+  ip.placeholder = "per esempio 192.168.1.50"; serie.inputMode = "numeric"; serie.placeholder = "con «Cerca» si riempie da solo";
+  const adesso = el("div","","muto"), nota = el("div","","muto"), esito = el("div","","fo-esito"), t = el("div","","azioni"), modulo = el("div","","modulo");
+  adesso.id = "fo-adesso"; esito.id = "fo-esito"; esito.setAttribute("role","status");
+  const campoMarca = campo("Marca e modello dell’inverter", marca), campoIp = campo("Indirizzo dell’inverter (o della sua chiavetta WiFi)", ip), campoSerie = campo("Numero di serie della chiavetta WiFi", serie);
+  modulo.append(campo("Dati presi da", fonte), campoMarca, campoIp, campoSerie);
+  let marche = [];
+  const errore = async x => {const j = await x.json().catch(()=>({})); return typeof j.detail==="string" ? j.detail : "Non riuscito: controlla i campi"};
+  const dati = () => ({fonte:fonte.value, marca:marca.value, ip:ip.value.trim(), serie:Number(serie.value.replace(/[^0-9]/g,""))||0});
+  const cerca = bottone("🔍 Cerca in casa","",async()=>{
+    scritto(esito, "Cerco nella rete di casa, qualche secondo…");
+    const x = await invia("/api/inverter/cerca", dati());
+    if(!x.ok){scritto(esito, await errore(x)); return}
+    const trovati = (await x.json()).trovati;
+    if(!trovati.length){scritto(esito, "Non ho trovato niente. Controlla che l’inverter sia collegato al WiFi di casa, oppure scrivi tu l’indirizzo (lo vedi nell’elenco del router)."); return}
+    const usa = t => {ip.value = t.ip; if(t.serie) serie.value = t.serie; scritto(esito, "Trovato a "+t.ip+". Ora premi «Prova e usa l’inverter».")};
+    if(trovati.length===1){usa(trovati[0]); return}
+    esito.replaceChildren(el("div","Ho trovato più apparecchi: scegli il tuo."), ...trovati.map(x=>bottone(x.ip+(x.serie ? ", serie "+x.serie : ""),"",()=>usa(x))));
+  });
+  const prova = bottone("Prova e usa l’inverter","giallo",async()=>{
+    scritto(esito, "Provo a leggere l’inverter…");
+    const x = await invia("/api/inverter/salva", dati());
+    if(!x.ok){scritto(esito, await errore(x)); return}
+    const m = await x.json(); if(m.serie) serie.value = m.serie;
+    const w = v => v===null ? "—" : nW(v)+" W";
+    esito.replaceChildren(el("b","Lettura riuscita: da adesso i dati arrivano dall’inverter."),
+      el("div","Fotovoltaico "+w(m.pv)+", casa "+w(m.casa)+", rete "+(m.rete===null ? "—" : nW(Math.abs(m.rete))+" W "+(m.rete<0?"immessi":"prelevati"))
+        +(m.perc===null ? "" : ", batteria "+m.perc+"%")));
+    caricaEnergia();
+  });
+  const torna = bottone("Usa lo Shelly","giallo",async()=>{
+    const x = await invia("/api/inverter/salva", dati());
+    if(!x.ok){scritto(esito, await errore(x)); return}
+    scritto(esito, "Fatto: i dati arrivano dallo Shelly."); caricaEnergia();
+  });
+  t.append(cerca, prova, torna);
+  const adatta = () => {
+    const inv = fonte.value==="inverter", m = marche.find(x=>x.k===marca.value), pronta = inv && !!m && m.pronta;
+    vedi(campoMarca, inv); vedi(nota, inv); vedi(campoIp, pronta); vedi(campoSerie, pronta && m.serie);
+    vedi(cerca, pronta); vedi(prova, pronta); vedi(torna, !inv && r.dataset.fonte==="inverter");
+    scritto(nota, m ? m.nota : "");
+  };
+  fonte.onchange = marca.onchange = () => {scritto(esito, ""); adatta()};
+  r.append(el("h3","Da dove prendo i dati"), adesso, modulo, nota, t, esito);
+  adatta();
+  // sul touchscreen il riquadro non si vede, e quei dati non li puo nemmeno chiedere
+  if(!("tocco" in document.documentElement.dataset)) fetch("/api/inverter",{cache:"no-store"}).then(x=>x.ok ? x.json() : null).then(j=>{
+    if(!j || !j.marche) return;
+    marche = j.marche;
+    marca.replaceChildren(...marche.map(m=>{const o = el("option", m.nome+(m.pronta ? m.prova ? " (in prova)" : "" : " (non ancora)")); o.value = m.k; return o}));
+    marca.value = j.marca || "zcs"; fonte.value = j.fonte; r.dataset.fonte = j.fonte; ip.value = j.ip; serie.value = j.serie || "";
+    if(j.fonte==="inverter" && j.errore) scritto(esito, "Ultimo problema: "+j.errore+".");
+    adatta();
+  }).catch(()=>{});
+  r.segui = vera => {r.dataset.fonte = vera; adatta()};
+  return r;
+}
 function paginaEnergia(){
   if($("#energia")) return;
   const radice = el("div"); radice.id = "energia";
@@ -18365,9 +19235,13 @@ function paginaEnergia(){
     const x = await invia("/api/energia/prezzo",{prezzo: numero(prezzo), prezzo_fv: numero(prezzoFv)});
     if(!x.ok){const j = await x.json().catch(()=>({})); avvisa("Prezzo", typeof j.detail==="string"?j.detail:"Numero non valido")} else caricaEnergia();
   }); salva.style.marginTop = "12px";
-  costo.append(el("h3","Prezzi e canali"), el("div","Che cosa misura ogni pinza? Se sta sul cavo che arriva dal contatore scegli «Contatore»: la casa viene calcolata.","muto"), tipi, m, salva);
+  const titoloCosto = el("h3","Prezzi e canali"), introTipi = el("div","Che cosa misura ogni pinza? Se sta sul cavo che arriva dal contatore scegli «Contatore»: la casa viene calcolata.","muto");
+  titoloCosto.id = "en-costo-titolo"; introTipi.id = "en-tipi-testo";
+  costo.append(titoloCosto, introTipi, tipi, m, salva);
   const scena = el("div"), nomi = el("div"); scena.id = "en-scena"; nomi.id = "en-nomi"; scena.hidden = nomi.hidden = true;
-  radice.append(vuoto, scena, nomi, pinze, storico, file, costo); $("#vista").append(radice);
+  const avviso = el("div","","riquadro en-avviso"), fonte = riquadroFonte(); avviso.hidden = true; avviso.id = "en-avviso";
+  radice.append(vuoto, scena, nomi, pinze, storico, file, costo, avviso, fonte); $("#vista").append(radice);
+  radice.prepend(avviso);
   let largoScena = 0;
   new ResizeObserver(()=>{
     if(!radice.isConnected || radice.clientWidth===largoScena) return;
@@ -18390,19 +19264,24 @@ async function caricaEnergia(primaVolta){
   const radice = $("#energia");
   if(!radice || chiesto.periodo!==vistaEnergia.periodo || chiesto.indietro!==vistaEnergia.indietro) return;
   energiaUltima = j;
-  const [vuoto, scena, nomi, pinze, storico, file, costo] = radice.children, ci = j.canali.length>0;
+  const [avviso, vuoto, scena, nomi, pinze, storico, file, costo, fonte] = radice.children, ci = j.canali.length>0, daInverter = j.fonte==="inverter";
+  avviso.hidden = !(j.riserva && ci);
+  scritto(avviso, "L’inverter non risponde: qui vedi i dati dello Shelly.");
+  scritto($("#fo-adesso"), daInverter ? "Adesso i dati arrivano dall’inverter." : j.riserva ? "L’inverter non risponde: intanto uso lo Shelly." : "Adesso i dati arrivano dallo Shelly.");
+  fonte.segui(daInverter || j.riserva ? "inverter" : "shelly");
+  vedi($("#en-tipi-testo"), !daInverter); vedi($("#en-tipi"), !daInverter); scritto($("#en-costo-titolo"), daInverter ? "Prezzi" : "Prezzi e canali");
   const nuova = ci && stileEnergia()!=="attuale";      // una delle grafiche scelte in Impostazioni
   vuoto.hidden = ci; file.hidden = costo.hidden = !ci;
   storico.hidden = !ci || nuova; scena.hidden = nomi.hidden = !nuova; pinze.hidden = nuova;
   segnaChiara();
-  vuoto.textContent = j.shelly ? "Non vedo ancora nessuna pinza: controlla che lo Shelly EM sia alimentato e raggiungibile."
+  vuoto.textContent = j.riserva ? "L’inverter non risponde. Controlla che sia acceso e collegato alla rete di casa." : j.shelly ? "Non vedo ancora nessuna pinza: controlla che lo Shelly EM sia alimentato e raggiungibile."
     : "Qui vedi i consumi misurati con le pinze di uno Shelly EM. Aggiungilo dalla Dashboard e torna qui.";
   const carta = c => {
     const s = el("div","","en-pinza "+(c.fv?"fv":"cons")), testa = el("div","","en-testa"), punto = el("i"), matita = bottone("✎","",()=>rinominaPinza(c));
     punto.style.background = c.fv ? "var(--verde)" : "var(--rosso)"; matita.title = "Cambia il nome"; matita.classList.add("en-matita");
     testa.append(punto, el("b",c.nome), matita);
     const prezzo = j.rete ? null : c.fv ? j.prezzo_fv : j.prezzo, watt = c.fv && !j.rete ? Math.abs(c.watt) : c.watt;
-    s.append(testa, el("div", c.fv ? "☀ Fotovoltaico, prodotti" : c.calcolata ? "Calcolata da contatore e fotovoltaico" : c.parte ? "Una parte della casa" : "Consumo", "en-tipo"+(c.fv?" fv":"")),
+    s.append(testa, el("div", c.inverter ? (c.fv ? "☀ Fotovoltaico, dall’inverter" : "Consumo, dall’inverter") : c.fv ? "☀ Fotovoltaico, prodotti" : c.calcolata ? "Calcolata da contatore e fotovoltaico" : c.parte ? "Una parte della casa" : "Consumo", "en-tipo"+(c.fv?" fv":"")),
       el("div", c.muto ? "non risponde" : c.watt===null ? "—" : Math.round(watt).toLocaleString("it-IT")+" W", "en-watt"+(c.muto?" muto":"")));
     const tab = el("div","","en-tab"+(prezzo?"":" senza"));
     for(const [k,nome] of PERIODI){
@@ -18417,7 +19296,7 @@ async function caricaEnergia(primaVolta){
     const s = el("div","","en-pinza rete"), testa = el("div","","en-testa"), punto = el("i"), matita = bottone("✎","",()=>rinominaPinza(r));
     punto.style.background = "#e0a100"; matita.title = "Cambia il nome"; matita.classList.add("en-matita");
     testa.append(punto, el("b",r.nome), matita);
-    s.append(testa, el("div","⇄ Contatore, scambio con la rete","en-tipo"),
+    s.append(testa, el("div", r.s==="inverter" ? "⇄ Scambio con la rete, dall’inverter" : "⇄ Contatore, scambio con la rete","en-tipo"),
       el("div", r.muto ? "non risponde" : scambioW(r.watt), "en-watt"+(r.muto?" muto":"")));
     const tab = el("div","","en-tab scambio"+(j.prezzo||j.prezzo_fv?"":" senza"));
     tab.append(el("span",""), el("span","presi","muto"), el("span","dati","muto"));
@@ -18442,6 +19321,7 @@ async function caricaEnergia(primaVolta){
   }
   if(!nuova){
     const rip = riparto(), m = modelloEnergia(j, vistaEnergia);
+    if(j.batteria){const acc = fasciaBatteria(); pinze.prepend(acc.box); acc.aggiorna(m)}
     if(rip.aggiorna(m)) pinze.prepend(rip.box);
     // senza pinza sul contatore gli euro sono gia scritti nelle schede
     if(j.rete){const costi = fasciaCosti(); pinze.append(costi.box); costi.aggiorna(m)}
@@ -18457,6 +19337,9 @@ async function caricaEnergia(primaVolta){
   }), ...(j.rete ? [["presi dalla rete", j.grafico.prel, j.prezzo], ["dati alla rete", j.grafico.imm, j.prezzo_fv]].map(([cosa, serie, prezzo])=>{
     const d = el("div"), punto = el("i"); punto.style.background = "#e0a100";
     d.append(punto, j.rete.nome+", "+cosa+": "+conCosto(somma(serie), prezzo)); return d;
+  }) : []), ...(j.batteria ? [["caricati", j.grafico.car], ["usati", j.grafico.sca]].map(([cosa, serie])=>{
+    const d = el("div"), punto = el("i"); punto.style.background = "#5ac8ff";
+    d.append(punto, j.batteria.nome+", "+cosa+": "+inKwh(somma(serie))); return d;
   }) : []));
   $("#en-recupero").textContent = j.recupero.messaggio;
   const etichetta = (i, t) => {const l = $(i).closest("label"); if(l && l.firstChild.textContent!==t) l.firstChild.textContent = t};
@@ -18464,7 +19347,7 @@ async function caricaEnergia(primaVolta){
   etichetta("#en-prezzo-fv", j.rete ? "Energia data alla rete: quanto ti pagano al kWh (€)" : "Energia del fotovoltaico: valore al kWh (€)");
   if(primaVolta){ $("#en-prezzo").value = j.prezzo || ""; $("#en-prezzo-fv").value = j.prezzo_fv || "" }
   // le scelte dei canali si ridisegnano solo quando cambiano pinze, nomi o tipo
-  const scelti = $("#en-tipi"), impronta = JSON.stringify([j.pinze, j.rete ? j.canali[0].nome : null]);
+  const scelti = $("#en-tipi"), impronta = JSON.stringify([j.pinze, j.rete ? j.canali[0].nome : null, daInverter]);
   if(scelti.dataset.impronta!==impronta){
     scelti.dataset.impronta = impronta;
     const casella = (k, valore, partenza) => {
@@ -18486,7 +19369,7 @@ async function caricaEnergia(primaVolta){
         s.blur(); caricaEnergia();
       };
       return [campo("Pinza "+(n+1)+": nome", casella(c.k, c.nome, c.partenza)), campo("Pinza "+(n+1)+": che cosa misura"+(c.auto ? " (riconosciuta da sola)" : ""), s)];
-    }), ...(j.rete ? [campo("La casa, calcolata: nome", casella("casa", j.canali[0].nome, "Casa"))] : []));
+    }), ...(j.rete && !daInverter ? [campo("La casa, calcolata: nome", casella("casa", j.canali[0].nome, "Casa"))] : []));
   }
 }
 const STILI_GRAFICO = [["sopra","Sopra e sotto"],["colonne","Colonne"],["righe","Righe"]];
@@ -18666,7 +19549,7 @@ function disegnaEnergia(j){
 async function rinominaPinza(c){
   const nome = el("input"); nome.maxLength = 30; nome.value = c.nome; nome.id = "en-nome";
   const m = el("div","","modulo"); m.append(campo("Nome",nome));
-  if(!await finestrella({titolo:"Nome della pinza", ok:"Salva", extra:m, testo:"Per esempio: Lavatrice, Boiler, Casa. Vuoto = il nome scritto sullo Shelly."})) return;
+  if(!await finestrella({titolo:c.inverter ? "Nome" : "Nome della pinza", ok:"Salva", extra:m, testo:c.inverter ? "Vuoto = il nome di partenza." : "Per esempio: Lavatrice, Boiler, Casa. Vuoto = il nome scritto sullo Shelly."})) return;
   const x = await invia("/api/energia/nome",{k:c.k, nome:nome.value});
   if(!x.ok){avvisa("Non salvato","Riprova."); return}
   caricaEnergia();
@@ -19693,6 +20576,7 @@ if __name__ == "__main__":
     sistema_termostato(salvato)
     separa_scelte()
     threading.Thread(target=segui_email, daemon=True).start()
+    threading.Thread(target=segui_inverter, daemon=True).start()
     threading.Thread(target=segui_allarmi, daemon=True).start()
     threading.Thread(target=segui_allarme, daemon=True).start()
     threading.Thread(target=segui_termostato, daemon=True).start()
