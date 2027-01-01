@@ -1334,10 +1334,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.50"
+VERSIONE = "0.2.51"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.51", [
+        ("nuovo", "App: nelle impostazioni dell'app c'è «Parti dallo screensaver». Quando apri l'app da chiusa compare subito lo screensaver e per entrare tieni premuto. Serve la nuova app 1.6."),
+    ]),
     ("0.2.50", [
         ("nuovo", "Energia: in tutte le grafiche c'è in basso la fascia dei costi, con Oggi, Settimana, Mese e Anno: quanto hai speso, quanto hai risparmiato con il fotovoltaico e quanto hai ricavato."),
         ("corretto", "Energia, grafica «Attuale»: con la pinza sul contatore tornano gli euro di settimana, mese e anno."),
@@ -10034,6 +10037,12 @@ SCHERMO_EXTRA = r"""<style>
   const eraSpento = (()=>{try{return sessionStorage.getItem("casa-spento")==="1"}catch(e){return false}})();
   let ultimoContatto = eraSpento ? 0 : Date.now(), lucePrima = null;
   if(eraSpento) ultimoTocco = 0;
+  // l'app appena aperta puo chiedere di partire dallo screensaver: vale una volta sola
+  let subito = /[?&]subito=1/.test(location.search);
+  if(subito) history.replaceState(null,"",location.pathname);
+  // finche non compare lo screensaver non si vede il pannello (e l'app tiene la sua schermata d'avvio)
+  const velo = subito ? el("div","","attesa") : null;
+  if(velo) document.body.append(velo);
   const icone = {termostato:()=>{const s = el("span"); s.innerHTML = TERMOMETRO; return s}, energia:()=>{const s = el("span"); s.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>'; return s},
     allarme:()=>disegnoAllarme("chiuso",28),
     luci:()=>{const s = el("span"); s.innerHTML = LAMPADINA; return s}, prese:()=>{const s = el("span"); s.innerHTML = POWER; return s}};
@@ -10346,6 +10355,11 @@ SCHERMO_EXTRA = r"""<style>
       if(j.urgente && !urgente){ripasso = 0; lascia(); scopriPagina(); chiudiFinestre(); buio.hidden = true; riposo.hidden = true}
       urgente = j.urgente;
       if(urgente && pagina!=="allarme") mostra("allarme");
+      if(subito){
+        subito = false;
+        if(!urgente && conf.fermo==="orologio"){mostra(conf.sezioni[0]); scrollTo(0,0); vaiStanze(0); riposo.hidden = false; orologio()}
+        velo.remove();
+      }
       if(!ripassato && !urgente){ripassato = 1; ripassa()}
       // una ripulita al giorno, di notte, quando nessuno lo usa
       const ora = new Date();
