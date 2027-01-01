@@ -1381,10 +1381,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.53"
+VERSIONE = "0.2.54"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.54", [("nuovo", "Termostato in Centralizzato: con la matita sulla scheda gialla cambi il nome «Casa» (per esempio «Salone»). Il nome nuovo compare dappertutto. Si cambia dal pannello web e dall'app.")]),
     ("0.2.53", [("nuovo", "Energia: puoi prendere i dati dall'inverter invece che dallo Shelly. Si sceglie dal pannello web, pagina Energia, «Da dove prendo i dati», con ricerca e prova di lettura."),
                 ("nuovo", "Inverter Zucchetti Azzurro ibrido; Sofar ibrido e Huawei SUN2000 in prova."),
                 ("nuovo", "Con un inverter con batteria: Flusso vivo a quattro cerchi, con la Batteria, e la batteria anche nelle altre grafiche."),
@@ -2291,7 +2292,7 @@ def imposta_temperature(azione):
         else:
             for z in zone:
                 imposta_gradi(z, gradi)
-                nome = "Casa" if centralizzata else z["nome"]
+                nome = nome_centrale() if centralizzata else z["nome"]
                 annota("termostato", f"{nome}: impostati {gradi_scritti(gradi)}")
             if zone:
                 riprendi_valvole(tutte if centralizzata else zone)
@@ -2355,7 +2356,7 @@ def etichette(r):
             fa.append({"tipo": "accendi" if a["acceso"] else "spegni", "testo": testo})
         elif a["tipo"] == "temperatura":
             nomi = {z["id"]: z["nome"] for z in termostato["zone"]}
-            nomi["casa"] = "Casa"
+            nomi["casa"] = nome_centrale()
             a_chi = [nomi.get(x, "stanza eliminata") for x in a["stanze"]] + \
                 [(dispositivi.get(x) or {}).get("name", "valvola eliminata") for x in a["valvole"]]
             fa.append({"tipo": "temperatura", "testo": f"{gradi_scritti(a['gradi'])} · {', '.join(a_chi)}"})
@@ -6012,6 +6013,11 @@ def segui_termostato():
         time.sleep(5)
 
 
+def nome_centrale():
+    """Il nome del comando centrale: «Casa» se non se ne e scelto un altro."""
+    return termostato.get("nome_casa") or "Casa"
+
+
 def salva_termostato():
     FILE_TERMOSTATO.write_text(json.dumps(termostato, indent=2), encoding="utf-8")
 
@@ -6297,7 +6303,7 @@ def stato_termostato():
                          prossimo=[prossimo[0], prossimo[1]] if prossimo else None))
     voluta, prossimo = obiettivo(termostato["casa"], ora)
     rif = next((z for z in zone if z.get("centrale")), None) or {}
-    casa = dict(termostato["casa"], obiettivo=voluta, prossimo=[prossimo[0], prossimo[1]] if prossimo else None,
+    casa = dict(termostato["casa"], nome=nome_centrale(), obiettivo=voluta, prossimo=[prossimo[0], prossimo[1]] if prossimo else None,
                 temp=rif.get("temp"), umidita=rif.get("umidita"), riferimento=rif.get("nome"),
                 scalda=termostato["centralizzato"] and any(z["scalda"] and (z["chiama"] or z["gelo"]) for z in zone))
     chiede = any(z["scalda"] and (z["chiama"] or z["gelo"]) for z in zone)
@@ -6489,7 +6495,8 @@ def verifica_password(password):
 
 
 VOCI_REGISTRO = {
-    "/api/termostato/casa": ("termostato", "Orari di Casa modificati"),
+    "/api/termostato/casa": ("termostato", "Orari centralizzati modificati"),
+    "/api/termostato/nome": ("termostato", "Nome del termostato centrale cambiato"),
     "/api/termostato/generale": ("termostato", "Impostazioni del termostato salvate"),
     "/api/termostato/zona": ("termostato", "Stanza salvata o dispositivi associati"),
     "/api/termostato/copia": ("termostato", "Orari copiati su altre stanze"),
@@ -8883,6 +8890,19 @@ def controlla_fasce(elenco):
     return sorted(fasce, key=lambda f: (f["giorni"], f["dalle"]))
 
 
+class NomeCentrale(BaseModel):
+    nome: str = ""
+
+
+@app.post("/api/termostato/nome")
+def api_nome_centrale(n: NomeCentrale, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    with blocco:
+        termostato["nome_casa"] = " ".join(n.nome.split())[:24]       # vuoto: torna «Casa»
+        salva_termostato()
+    return {"ok": True}
+
+
 @app.post("/api/termostato/casa")
 def api_orari_casa(o: OrariCasa, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
@@ -9055,7 +9075,7 @@ def api_ritocco_zona(ident: str, r: Ritocco, x_casa: str = Header(default=""), r
             chiedono.pop(ident, None)
             nascondi_sensore(z["sensore"])
         elif z is not casa and termostato["centralizzato"]:
-            raise HTTPException(400, "in Centralizzato comanda Casa: passa a Per stanza per cambiarla")
+            raise HTTPException(400, f"in Centralizzato comanda {nome_centrale()}: passa a Per stanza per cambiarla")
         elif r.comando == "modo" and r.modo in MODI:
             z["modo"] = r.modo
             senza_ritocchi(z)
@@ -9066,7 +9086,7 @@ def api_ritocco_zona(ident: str, r: Ritocco, x_casa: str = Header(default=""), r
         if r.comando == "elimina":
             annota("termostato", f"{z['nome']}: tolta dal termostato")
         else:
-            nome = "Casa" if z is casa else z["nome"]
+            nome = nome_centrale() if z is casa else z["nome"]
             riprendi_valvole(termostato["zone"] if z is casa else [z])
             annota("termostato", f"{nome}: " + (f"modo {r.modo}" if r.comando == "modo" else f"impostati {r.temp:.1f}°".replace(".", ",")))
         salva_termostato()
@@ -9292,7 +9312,7 @@ def carte_stanze():
         casa = st["casa"]
         rif = next((z for z in st["zone"] if z.get("centrale")), None) or (st["zone"] or [{}])[0]
         dati = {"temp": rif.get("temp"), "umidita": rif.get("umidita"), "buono": rif.get("buono", False)}
-        return [carta(dati, "casa", "Casa", "", casa["fiamma"], termostato["casa"], bool(st["zone"]), list(zone))]
+        return [carta(dati, "casa", nome_centrale(), "", casa["fiamma"], termostato["casa"], bool(st["zone"]), list(zone))]
     carte = []
     for z in st["zone"]:
         vera = zone[z["id"]]
@@ -10660,9 +10680,9 @@ SCHERMO_EXTRA = r"""<style>
       const sotto = '<div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span><i></i><span class="cr-imp"></span></div>';
       const stato = '<div class="cr-stato"><span class="cr-f">'+FIAMMELLA+'</span><span class="cr-detto"></span></div>';
       const tasto = '<button type="button" class="cr-tasto">'+FIAMMELLA.replace("<svg ",'<svg class="ct-f" ')+'<b></b><small></small></button>';
-      const casaGrande = '<div class="cr-casa"><span class="cr-nome">Casa</span><b class="cr-temp"></b>'+sotto+stato+tasto+'</div>';
+      const casaGrande = '<div class="cr-casa"><span class="cr-nome"></span><b class="cr-temp"></b>'+sotto+stato+tasto+'</div>';
       const anello = '<div class="cr-casa"><div class="cr-anello"><svg viewBox="0 0 300 270" aria-hidden="true"><path class="fondo" pathLength="100" d="M62 238A124.45 124.45 0 1 1 238 238"/><path class="pieno" pathLength="100" d="M62 238A124.45 124.45 0 1 1 238 238"/><circle class="punto" r="7"/></svg>'+
-        '<div><span class="cr-nome">Casa</span><b class="cr-temp"></b><span class="cr-imp"></span><span class="cr-f">'+FIAMMELLA+'</span></div></div><div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span></div>'+tasto+'</div>';
+        '<div><span class="cr-nome"></span><b class="cr-temp"></b><span class="cr-imp"></span><span class="cr-f">'+FIAMMELLA+'</span></div></div><div class="cr-sotto">'+gocciaCr+'<span class="cr-um"></span></div>'+tasto+'</div>';
       const stanzetta = '<div class="cr-st"><div class="cr-capo"><span class="cr-n"></span><span class="cr-f">'+FIAMMELLA+'</span></div><b class="cr-t"></b><span class="cr-u">'+gocciaCr+'<span></span></span></div>';
       cr.className = "cr-box s-"+stile+(n>6?" tante":"")+(n?"":" sola");
       cr.style.setProperty("--in-piedi", n>6 ? 3 : Math.max(1, Math.min(2,n)));
@@ -10678,7 +10698,7 @@ SCHERMO_EXTRA = r"""<style>
     const q = sel => cr.querySelector(sel), scrivi = (e,t) => {if(e && e.textContent!==t) e.textContent = t};
     const um = a => a===null||a===undefined ? "--" : Math.round(a)+"%";
     scrivi(q(".cr-ora"), quando[0]); scrivi(q(".cr-data"), quando[1]);
-    scrivi(q(".cr-temp"), gradiCr(x.temp));
+    scrivi(q(".cr-nome"), x.nome); scrivi(q(".cr-temp"), gradiCr(x.temp));
     scrivi(q(".cr-casa .cr-um"), "Umidità "+um(x.umidita));
     scrivi(q(".cr-imp"), "impostata "+gradiCr(centrale.impostata));
     scrivi(q(".cr-detto"), x.fiamma ? "Riscaldamento acceso" : "Riscaldamento spento");
@@ -13602,6 +13622,8 @@ details.al-tendina.al-gruppo[open],details.al-tendina.al-modo[open]{padding-bott
  .riassunto{font-weight:700;line-height:1.5;margin:4px 0}
  .zona .capo{display:flex;flex-direction:column;justify-content:flex-start;align-items:center;text-align:center;gap:8px;min-height:74px;position:relative}
 .zona .capo .nome{min-height:30px;display:flex;align-items:center;justify-content:center;padding:0 46px}
+html[data-app] .btn.associa.nome-centrale{display:flex!important}
+.zona .capo .btn.nome-centrale{font-size:21px}
 .zona .capo .btn.associa{position:absolute;top:-6px;right:-6px;width:42px;height:42px;min-height:42px;padding:0;margin:0;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:500;line-height:1}
  .zona>.muto,.zona>.azioni{text-align:center;justify-content:center}
  .manopola{width:100%;max-width:440px;margin:0 auto}
@@ -15785,7 +15807,7 @@ async function copiaOrari(chi, orari, indirizzo){
     chiudiOrari(); avvisa("Orari copiati","Copiati in "+stanze.length+(stanze.length===1?" stanza.":" stanze."));
   }
 }
-const apriOrariCasa = () => apriOrari("casa","Orari di Casa","Valgono per tutte le stanze.","/api/termostato/casa",dati.termostato.casa);
+const apriOrariCasa = () => apriOrari("casa","Orari di "+dati.termostato.casa.nome,"Valgono per tutte le stanze.","/api/termostato/casa",dati.termostato.casa);
 const apriOrariZona = z => apriOrari(z.id,"Orari "+z.nome,"Valgono solo per questa stanza.","/api/termostato/zona/"+z.id+"/orari",z);
 
 function apriZona(z, proposto){
@@ -16419,18 +16441,23 @@ function etichettaAttuatore(a){
 
 function cartaCasa(){
   const t = dati.termostato, casa = t.casa, c = el("div","","zona centrale"+(casa.fiamma?" scalda":"")+classeTermo());
-  c.dataset.nome = "Casa"; if(casa.fiamma) c.dataset.fiamma = "1";
+  c.dataset.nome = casa.nome; if(casa.fiamma) c.dataset.fiamma = "1";
   const testa = el("div","","capo");
-  testa.append(el("div","Casa","nome"), el("span", casa.riferimento?"Sensore di riferimento: "+casa.riferimento:"Comando centrale","muto"));
+  testa.append(el("div",casa.nome,"nome"), el("span", casa.riferimento?"Sensore di riferimento: "+casa.riferimento:"Comando centrale","muto"));
+  if(!TOCCO || document.documentElement.hasAttribute("data-app")){      // sul monitor non c'e la tastiera
+    const matita = bottone("✎","associa nome-centrale",rinominaCentrale);
+    matita.title = "Cambia il nome"; matita.setAttribute("aria-label",matita.title);
+    testa.append(matita);
+  }
   const stato = el("div","","azioni");
   stato.append(el("span", scrittaCaldaia(t), "stato-d "+coloreCaldaia(t)),
     el("span", casa.riferimento ? "La caldaia la decide "+casa.riferimento : t.chiedono===1?"1 stanza chiede caldo":t.chiedono+" stanze chiedono caldo", "stato-d no"));
   const modi = tastiModo("casa",casa);
-  c.append(testa, manopola(Object.assign({id:"casa", nome:"Casa"}, casa)), stato, modi);
+  c.append(testa, manopola(Object.assign({id:"casa"}, casa)), stato, modi);
   const m = dalMonitor(casa); if(m) c.append(m);
   const p = prossimoCambio(casa); if(p) c.append(p);
   const fine = el("div","","azioni");
-  if(casa.modo==="programma") (TOCCO ? modi : fine).append(bottone(TOCCO?"Orari":"Orari di Casa","orari",apriOrariCasa));
+  if(casa.modo==="programma") (TOCCO ? modi : fine).append(bottone(TOCCO?"Orari":"Orari di "+casa.nome,"orari",apriOrariCasa));
   c.append(el("div","Comanda tutte le stanze","muto comanda-tutte"), fine);
   return c;
 }
@@ -16442,6 +16469,13 @@ function rigaEta(d){
   if(!d.ritardo) return el("div","🕒 Aggiornato "+fa(d.eta),"eta");
   return el("div","⚠ Non si fa sentire: ultimo dato "+fa(d.eta)+". Controlla pila e distanza.","eta tardi");
 }
+async function rinominaCentrale(){
+  const nome = el("input"); nome.maxLength = 24; nome.value = dati.termostato.casa.nome; nome.id = "nome-centrale";
+  const m = el("div","","modulo"); m.append(campo("Nome",nome));
+  if(!await finestrella({titolo:"Nome del termostato", ok:"Salva", extra:m, testo:"Per esempio Salone o Piano terra. Vuoto = Casa."})) return;
+  await mandaTermostato("/api/termostato/nome",{nome:nome.value});
+}
+
 function cartaZona(z){
   const t = dati.termostato, c = el("div","","zona"+(z.fiamma?" scalda":"")+classeTermo());
   c.dataset.nome = z.nome; if(z.fiamma) c.dataset.fiamma = "1";
@@ -16463,7 +16497,7 @@ function cartaZona(z){
   else chip.append(el("span",z.chiama ? "Nessuna valvola: accende solo la caldaia" : "Nessun dispositivo associato: non accende nulla","muto"));
   c.append(chip);
   const modi = z.segue ? null : tastiModo(z.id,z);
-  c.append(modi || el("div","Comanda Casa","muto"));
+  c.append(modi || el("div","Comanda "+t.casa.nome,"muto"));
   const m = z.segue ? null : dalMonitor(z); if(m) c.append(m);
   const p = prossimoCambio(z); if(p) c.append(p);
   if(!z.segue && z.modo==="programma"){
@@ -17339,7 +17373,7 @@ function paginaAutomazioni(){
   const term = dati.termostato || {zone:[]};
   const stanzeTerm = term.zone.filter(z=>!z.libera);
   const nomeDi = id => (tutti.find(d=>d.id===id)||{nome:"valvola"}).nome;
-  const sceltaStanze = term.centralizzato ? [["casa","Casa","tutto l'impianto"]]
+  const sceltaStanze = term.centralizzato ? [["casa",term.casa.nome,"tutto l'impianto"]]
     : stanzeTerm.map(z=>[z.id, z.nome, z.testine.length ? "valvole: "+z.testine.map(nomeDi).join(", ") : ""]);
   const valvoleSole = tutti.filter(d=>d.testina && !stanzeTerm.some(z=>z.testine.includes(d.id) || z.rele.some(r=>r.id===d.id)));
   if(sceltaStanze.length || valvoleSole.length) bersagli.push(["temperatura||","Imposta temperatura (termostati e valvole)"]);
@@ -17702,7 +17736,7 @@ async function caricaScreensaver(box){
   const spegnimento = el("div"); spegnimento.id = "spegni-schermo";
   spegnimento.append(campi(campo("Spegni lo schermo dopo",spegni)), el("div","Conta dall'ultimo tocco, e un tocco lo riaccende sul menu. Sul monitor DSI si spegne la retroilluminazione; su un monitor HDMI diventa nero ma resta illuminato.","muto sv-come"));
   const leStanze = blocco("Le stanze sullo schermo (al massimo "+v.massime_stanze+")",
-    el("div", !stanze.length ? "Non ci sono ancora sensori di temperatura." : v.centralizzato ? "Il termostato è in Centralizzato: sullo schermo c'è la sola scheda Casa."
+    el("div", !stanze.length ? "Non ci sono ancora sensori di temperatura." : v.centralizzato ? "Il termostato è in Centralizzato: sullo schermo c'è la sola scheda "+((dati.termostato&&dati.termostato.casa.nome)||"Casa")+"."
       : "Spunta quelle da mostrare e trascina le tre lineette per l'ordine. Toccando una stanza si accende, toccandola di nuovo si spegne.","muto sv-come"), elencoStanze);
   const mostra = () => {
     const sv = nellApp || fermo.value==="orologio";
