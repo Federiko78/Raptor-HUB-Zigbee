@@ -123,7 +123,15 @@ def segui_tocco():
             allinea_tocco()
         except Exception as e:
             print("Tocco del monitor DSI:", getattr(e, "detail", e), flush=True)
+        prova_avvio()
         time.sleep(20)
+
+
+def prova_avvio():
+    try:
+        allinea_avvio()
+    except Exception as e:
+        print("Logo di accensione:", getattr(e, "detail", e), flush=True)
 
 
 def prova_tocco():
@@ -131,6 +139,43 @@ def prova_tocco():
         allinea_tocco()
     except Exception as e:
         print("Tocco del monitor DSI:", getattr(e, "detail", e), flush=True)
+    prova_avvio()
+
+
+avvio_chiesto = {}     # i gradi dell'ultima richiesta all'aiutante e quando
+
+
+def avvio_da_rifare(scelte):
+    """I gradi a cui rifare il logo di accensione; None se e gia girato come il monitor (o non c'e)."""
+    if "splash" not in leggi_avvio(RIGA_AVVIO).split() or not (CARTELLA_TEMA / "raptor.script").exists():
+        return None
+    giro = giro_schermo(scelte)
+    return None if leggi_avvio(CARTELLA_TEMA / "fatto").strip() == str(giro) else giro
+
+
+def allinea_avvio():
+    """Chiede all'aiutante di girare il logo di accensione. Una volta sola per ogni verso."""
+    with blocco_tocco:
+        if not aiutante_aggiornato(9):
+            return False
+        giro = avvio_da_rifare(conf_schermo())
+        if giro is None or avvio_chiesto.get("giro") == giro:
+            return False
+        avvio_chiesto.update(giro=giro, quando=time.time())
+        sistema("avvio-gira", str(giro))
+        return True
+
+
+def stato_logo(scelte):
+    """Per la pagina: "no", "si", "attesa" (si sta rifacendo), "aiutante" (manca il nuovo abilita-sistema), "vecchio"."""
+    stato = stato_avvio(scelte)
+    if stato == "no":
+        return "no"
+    if not aiutante_aggiornato(9):
+        return "aiutante" if stato == "vecchio" else "si"
+    if avvio_da_rifare(scelte) is None:
+        return "si"
+    return "attesa" if time.time() - avvio_chiesto.get("quando", time.time()) < 1200 else "vecchio"
 
 
 def gira_dal_vivo(scelte, radice=Path("/run/user")):
@@ -1204,7 +1249,8 @@ def prepara_avvio(programma, esegui):
     if CONF_PLYMOUTH.exists() and not copia.exists() and "Theme=raptor" not in leggi_avvio(CONF_PLYMOUTH):
         copia.write_text(leggi_avvio(CONF_PLYMOUTH), encoding="utf-8", errors="surrogateescape")
     CONF_PLYMOUTH.write_text("[Daemon]\nTheme=raptor\nShowDelay=0\nDeviceScale=1\n", encoding="utf-8")
-    esegui("update-initramfs", "-u")
+    esegui("update-initramfs", "-u", "-k", "all")
+    (CARTELLA_TEMA / "fatto").write_text(f"{giro_schermo(scelte_file(programma))}\n", encoding="utf-8")
     # solo ora che il logo e pronto si tolgono le scritte
     prima = leggi_avvio(RIGA_AVVIO)
     nuova = riga_pulita(prima)
@@ -1243,7 +1289,7 @@ def togli_avvio(esegui):
     for unita, _ in ritocchi_avvio():
         (CARTELLA_SYSTEMD / f"{unita}.d" / "casahub.conf").unlink(missing_ok=True)
     shutil.rmtree(CARTELLA_TEMA, ignore_errors=True)
-    esegui("update-initramfs", "-u", check=False)
+    esegui("update-initramfs", "-u", "-k", "all", check=False)
     esegui("systemctl", "daemon-reload", check=False)
 
 
@@ -1334,10 +1380,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.51"
+VERSIONE = "0.2.52"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.52", [
+        ("corretto", "Monitor DSI capovolto: il logo di accensione non esce più sottosopra. Si rifà da solo quando cambi il verso. Serve una volta sola rilanciare abilita-sistema.sh."),
+        ("migliorato", "Riavvia e Spegni dal pannello aspettano, se si sta ancora rifacendo il logo."),
+        ("corretto", "In alcuni tasti e avvisi c'era ancora il vecchio nome della scheda: ora dicono Raptor Hub."),
+    ]),
     ("0.2.51", [
         ("nuovo", "App: nelle impostazioni dell'app c'è «Parti dallo screensaver». Quando apri l'app da chiusa compare subito lo screensaver e per entrare tieni premuto. Serve la nuova app 1.6."),
     ]),
@@ -8862,7 +8913,7 @@ def api_schermo_impostazioni():
         ha_pin = bool(leggi_allarme()["pin"])
     return {"conf": conf_schermo(), "monitor": monitor_collegato(), "touch": touch_collegato(), "ha_pin": ha_pin,
             "installato": SERVIZIO_SCHERMO.exists(), "aggiornato": servizio_aggiornato(), "vivo": vivo,
-            "avvio": stato_avvio(conf_schermo()),
+            "avvio": stato_logo(conf_schermo()),
             "toccato": bool(schermo_visto.get("tocco")),
             "risoluzione": f"{schermo_visto['l']}×{schermo_visto['a']}" if vivo else "",
             "comando": f"sudo python3 {shlex.quote(str(PROGRAMMA))} --installa-schermo",
@@ -9961,7 +10012,7 @@ SCHERMO_EXTRA = r"""<style>
       const r = await invia("/api/schermo/tocco",{id}), j = await r.json().catch(()=>({}));
       if(r.ok){stanze = arrivate(j.stanze); if(j.messaggio) avvisa(j.messaggio)}
       else{delete lampi[id]; if(x.azione==="scalda") x.acceso = !x.acceso; avvisa(typeof j.detail==="string" ? j.detail : "Non riuscito")}
-    }catch(e){delete lampi[id]; if(x.azione==="scalda") x.acceso = !x.acceso; avvisa("La Raspberry non risponde")}
+    }catch(e){delete lampi[id]; if(x.azione==="scalda") x.acceso = !x.acceso; avvisa("Il Raptor Hub non risponde")}
     delete inCorso[id]; disegnaStanze();
   };
   // lo screensaver: nero, orologio (anche con le temperature) o foto, tutto in posizioni fisse
@@ -10435,7 +10486,7 @@ APP_SCHERMO = r"""<style>
     document.body.append(d); d.showModal();
   };
   // senza risposta si dice subito: i dati sullo schermo potrebbero essere vecchi
-  const persa = el("div","La Raspberry non risponde: controlla il Wi-Fi di casa o Tailscale"); persa.id = "persa"; persa.hidden = true; persa.setAttribute("role","alert");
+  const persa = el("div","Il Raptor Hub non risponde: controlla il Wi-Fi di casa o Tailscale"); persa.id = "persa"; persa.hidden = true; persa.setAttribute("role","alert");
   document.body.append(persa);
   let mancate = 0;
   const prova = async () => {
@@ -11462,17 +11513,17 @@ def api_nuovo_backup(b: NuovoBackup, x_casa: str = Header(default="")):
     with backup_blocco:
         nome = crea_backup(b.password)
         dati = (CARTELLA_BACKUP / nome).read_bytes()
-        messaggio = "Backup salvato sulla Raspberry."
+        messaggio = "Backup salvato sul Raptor Hub."
         if b.dove == "usb":
             usb("usb-scrivi", nome, dati=dati)
-            messaggio = "Backup copiato sulla chiavetta USB (e tenuto anche sulla Raspberry). Puoi toglierla."
+            messaggio = "Backup copiato sulla chiavetta USB (e tenuto anche sul Raptor Hub). Puoi toglierla."
         elif b.dove == "email":
             try:
                 invia_email(f"Backup di {nome_pannello()}", "In allegato il backup di Raptor Hub. Si ripristina da Manutenzione, "
                             "con la password che hai scelto (qui non c'è scritta).", dati, nome)
             except RuntimeError as e:
-                raise HTTPException(502, f"{e} Il backup resta salvato sulla Raspberry.")
-            messaggio = "Backup inviato per email (e tenuto anche sulla Raspberry)."
+                raise HTTPException(502, f"{e} Il backup resta salvato sul Raptor Hub.")
+            messaggio = "Backup inviato per email (e tenuto anche sul Raptor Hub)."
         elif b.dove == "scarica":
             messaggio = "Backup pronto: lo stai scaricando."
     return {"nome": nome, "messaggio": messaggio}
@@ -17492,7 +17543,7 @@ function riquadroSole(){
   }); salva.style.marginTop = "12px";
   m.append(campo("Città (capoluogo più vicino)",citta));
   r.append(el("h3","Alba e tramonto"), stato, m, coordinate, salva,
-    el("div","Li calcola la Raspberry dalla data e dalla posizione, anche senza internet. Servono per automazioni e scenari.","muto"));
+    el("div","Li calcola il Raptor Hub dalla data e dalla posizione, anche senza internet. Servono per automazioni e scenari.","muto"));
   mostra(); leggi();
   return r;
 }
@@ -17512,7 +17563,7 @@ function riquadroSuoneria(){
       return j;
     }catch(e){await avvisa("Allarme che suona","Sistema non raggiungibile"); return null}
   };
-  const VIE = [["diretta","Solo Tailscale","L'allarme va dalla Raspberry all'app Raptor Hub, senza servizi esterni. Tailscale sul telefono deve restare sempre acceso."],
+  const VIE = [["diretta","Solo Tailscale","L'allarme va dal Raptor Hub all'app Raptor Hub, senza servizi esterni. Tailscale sul telefono deve restare sempre acceso."],
                ["app","ntfy + Tailscale (consigliata)","L'allarme arriva all'app Raptor Hub tramite il servizio ntfy, anche con Tailscale spento. Tailscale serve per disinserire da fuori."],
                ["ntfy","App ntfy","Come prima, con l'app gratuita ntfy. Utile per chi ha un iPhone."]];
   const PASSI = {
@@ -18873,7 +18924,7 @@ function moduloSchermo(v){
     const cose_ = [el("div","Grandezza di scritte e tasti","muto uv-titolino"), grandezza];
     cose_.push(el("div","Mouse","muto uv-titolino"), mouse);
     cose_.push(el("div","Scorrimento col dito fra le schede","muto uv-titolino"), scorri,
-      el("div","Se sulla Raspberry 3 va a scatti, usa Senza animazione: la pagina cambia di colpo.","muto uv-nota"));
+      el("div","Se con la scheda Pi 3 va a scatti, usa Senza animazione: la pagina cambia di colpo.","muto uv-nota"));
     let luce = null;
     if(q==="dsi"){
       luce = el("input"); luce.type = "range"; luce.className = "cursore"; luce.min = 10; luce.max = 100; luce.step = 5; luce.value = u.luce;
@@ -18937,13 +18988,15 @@ function moduloSchermo(v){
           v.vivo?"si":v.installato&&v.aggiornato?"ko":"allerta"));
       const comando = (testo, quale) => {const code = el("code",quale); box.append(el("p",testo), code, bottone("Copia il comando","",()=>copiaTesto(quale,code)))};
       if(q==="dsi" && !v.dsi.preparato){
-        comando("Prima va preparata la Raspberry. Collega il monitor DSI a Raspberry spenta, accendi, apri PuTTY e scrivi questo comando (serve internet, qualche minuto). Poi riavvia con sudo reboot.", v.dsi.comando);
+        comando("Prima va preparato il Raptor Hub. Collega il monitor DSI a Raptor Hub spento, accendi, apri PuTTY e scrivi questo comando (serve internet, qualche minuto). Poi riavvia con sudo reboot.", v.dsi.comando);
         box.append(el("p","Fallo solo con il monitor collegato: senza, potresti non vedere immagini nemmeno sull'HDMI. Si annulla con lo stesso comando, scrivendo --senza-dsi al posto di --dsi.","muto uv-nota"));
       }else if(q==="hdmi" && (!v.installato || !v.aggiornato))
-        comando((v.installato?"La nuova grafica ha bisogno di un altro passaggio":"La prima volta va preparata la Raspberry")
+        comando((v.installato?"La nuova grafica ha bisogno di un altro passaggio":"La prima volta va preparato il Raptor Hub")
           +": serve internet e ci vogliono diversi minuti. Apri PuTTY e scrivi questo comando.", v.comando);
       else if(uso && c.attivo && !v.vivo) box.append(el("p","Dopo un riavvio il monitor impiega circa un minuto. Se resta fermo, da PuTTY: sudo systemctl restart casahub-schermo"));
-      if(uso && v.installato && v.aggiornato && (q==="hdmi" || v.dsi.preparato) && v.avvio!=="si")
+      if(uso && v.avvio==="attesa") box.append(el("p","Sto girando il logo di accensione come il monitor: servono alcuni minuti, poi si vede dal prossimo riavvio.","muto uv-nota"));
+      else if(uso && v.avvio==="aiutante") comando("Per girare anche il logo di accensione come il monitor apri PuTTY, scrivi questo comando, aspetta qualche minuto e poi riavvia.", "cd /home/admin && sudo bash abilita-sistema.sh");
+      else if(uso && v.installato && v.aggiornato && (q==="hdmi" || v.dsi.preparato) && v.avvio!=="si")
         comando((v.avvio==="no" ? "Per avere il logo Raptor Hub al posto delle scritte di Linux all'accensione, al riavvio e allo spegnimento"
           : "Per girare anche il logo di avvio come il monitor")+", apri PuTTY, scrivi questo comando e poi sudo reboot.", v.comando);
     }
@@ -18977,7 +19030,7 @@ function paginaAudio(){
     const presa = aTasti([["jack","Presa cuffie"],["hdmi","Monitor HDMI"]], v.audio, pulisci);
     const forte = el("div","","riquadro"); forte.append(el("h3","Volume"), volume);
     const esce = el("div","","riquadro");
-    esce.append(el("h3","Esce da"), presa, el("div","Il monitor DSI non ha altoparlanti: serve una cassa amplificata nella presa cuffie della Raspberry.","muto uv-nota"));
+    esce.append(el("h3","Esce da"), presa, el("div","Il monitor DSI non ha altoparlanti: serve una cassa amplificata nella presa cuffie del Raptor Hub.","muto uv-nota"));
     const griglia = el("div","","uv-griglia"); griglia.append(forte, esce);
     const salva = bottone("Salva","giallo grande-tasto",async()=>{
       const r = await invia("/api/audio",{suono:suono.su, click:click, volume:Number(volume.value), audio:presa.valore}), j = await r.json().catch(()=>({}));
@@ -19090,7 +19143,7 @@ function riquadroBackup(){
     esito.textContent = j.messaggio; if(dove==="scarica") scarica(j.nome);
     p1.value = p2.value = ""; leggi();
   };
-  tasti.append(bottone("Salva sulla Raspberry","giallo",crea("locale")), bottone("Salva su chiavetta USB","",crea("usb")),
+  tasti.append(bottone("Salva sul Raptor Hub","giallo",crea("locale")), bottone("Salva su chiavetta USB","",crea("usb")),
     bottone("Scarica su questo dispositivo","",crea("scarica")), bottone("Invia per email","",crea("email")));
   const ripristina = async (nome, da) => {
     const pw = segreto(), spunta = el("input"), riga = el("label","","scelta-d"), extra = el("div");
@@ -19121,9 +19174,9 @@ function riquadroBackup(){
     locali.replaceChildren(...j.locali.map(b=>riga(b.data+(b.nome.includes("prima-del-ripristino")?" · copia prima di un ripristino":b.nome.includes("caricato")?" · file caricato":""),
       "Versione "+b.versione+" · "+b.kb+" KB", bottone("Ripristina","",()=>ripristina(b.nome,"locale")), bottone("Scarica","",()=>scarica(b.nome)),
       bottone("Elimina","rosso",async()=>{
-        if(await finestrella({titolo:"Eliminare il backup?", testo:"Il backup del "+b.data+" viene cancellato dalla Raspberry.", ok:"Elimina", pericolo:true})){await invia("/api/backup/elimina",{nome:b.nome}); leggi()}
+        if(await finestrella({titolo:"Eliminare il backup?", testo:"Il backup del "+b.data+" viene cancellato dal Raptor Hub.", ok:"Elimina", pericolo:true})){await invia("/api/backup/elimina",{nome:b.nome}); leggi()}
       }))));
-    if(!j.locali.length) locali.append(el("div","Ancora nessun backup sulla Raspberry.","muto"));
+    if(!j.locali.length) locali.append(el("div","Ancora nessun backup sul Raptor Hub.","muto"));
     nota.replaceChildren();
     if(!j.usb){
       const c = el("code",j.comando);

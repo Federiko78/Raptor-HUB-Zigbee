@@ -1,5 +1,5 @@
 #!/bin/bash
-# Raptor Hub: permette al pannello di cambiare rete, ora e server NTP, di spegnere e riavviare il Raspberry, di usare il suo Wi-Fi per gli Shelly nuovi, di fare il backup su chiavetta USB, di girare il tocco del monitor DSI e di
+# Raptor Hub: permette al pannello di cambiare rete, ora e server NTP, di spegnere e riavviare il Raspberry, di usare il suo Wi-Fi per gli Shelly nuovi, di fare il backup su chiavetta USB, di girare il tocco e il logo di accensione del monitor DSI e di
 # gestire la VPN Tailscale. Si lancia una volta:
 #   cd ~/Raptor-Hub && sudo bash abilita-sistema.sh
 set -e
@@ -11,7 +11,7 @@ AIUTANTE=/usr/local/sbin/casahub-sistema
 cat > "$AIUTANTE" <<'FINE_PYTHON'
 #!/usr/bin/python3 -I
 """Le sole operazioni da amministratore che Raptor Hub puo chiedere. Ogni valore viene ricontrollato qui."""
-import ipaddress, json, os, re, subprocess, sys, urllib.request
+import ipaddress, json, os, re, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 ATTESA = Path("/run/casahub-rete.json")     # modifica di rete in attesa di conferma
@@ -19,7 +19,7 @@ CONF_NTP = Path("/etc/systemd/timesyncd.conf.d/casahub.conf")
 QUESTO = "/usr/local/sbin/casahub-sistema"
 CAMPI = ("ipv4.method", "ipv4.addresses", "ipv4.gateway", "ipv4.dns")
 SECONDI = 180
-VERSIONE_AIUTANTE = 8
+VERSIONE_AIUTANTE = 9
 OGNI = ("15", "30", "60", "360")       # minuti fra due sincronizzazioni
 
 
@@ -253,6 +253,48 @@ def gira_tocco(giro):
                 esegui("udevadm", "settle", obbligatorio=False)
 
 
+TEMA_AVVIO = Path("/usr/share/plymouth/themes/raptor")      # il logo che si vede all'accensione
+
+
+def gira_avvio(giro):
+    """Gira il logo di accensione come il monitor; l'initramfs, dove sta la copia usata all'avvio, si rifa a parte."""
+    if giro not in MATRICI_TOCCO:
+        sys.exit("giro non valido")
+    script = TEMA_AVVIO / "raptor.script"
+    if not script.is_file():
+        sys.exit("la schermata di avvio non e preparata")
+    testo, quante = re.subn(r"(?m)^giro = \d+;$", f"giro = {giro};", script.read_text(encoding="utf-8"))
+    if quante != 1:
+        sys.exit("la schermata di avvio non e come prevista")
+    (TEMA_AVVIO / "fatto").unlink(missing_ok=True)
+    nuovo = script.with_name("raptor.script.nuovo")
+    nuovo.write_text(testo, encoding="utf-8")
+    nuovo.chmod(0o644)
+    os.replace(nuovo, script)
+    # se il lavoro e gia in corso non ne parte un altro: si accorge da solo che il logo e cambiato
+    esegui("systemctl", "reset-failed", "casahub-avvio", obbligatorio=False)
+    esegui("systemd-run", "--collect", "--unit=casahub-avvio", QUESTO, "avvio-rifai", obbligatorio=False)
+
+
+def rifai_avvio():
+    script, fatto = TEMA_AVVIO / "raptor.script", None
+    while (testo := script.read_text(encoding="utf-8")) != fatto:
+        subprocess.run(["update-initramfs", "-u", "-k", "all"], check=True)      # tutti i kernel: Pi 4 e Pi 5
+        fatto = testo
+    segno = TEMA_AVVIO / "fatto"
+    segno.write_text(re.search(r"(?m)^giro = (\d+);$", fatto)[1] + "\n")
+    segno.chmod(0o644)
+
+
+def dopo_avvio(comando):
+    """Spegne o riavvia; se si sta rifacendo il logo aspetta: interrotto a meta il sistema potrebbe non partire."""
+    for _ in range(450):
+        if subprocess.run(["systemctl", "is-active", "--quiet", "casahub-avvio"]).returncode:
+            break
+        time.sleep(2)
+    esegui("systemctl", comando)
+
+
 def main(argomenti):
     if not argomenti:
         sys.exit("manca il comando")
@@ -301,8 +343,13 @@ def main(argomenti):
         if a:
             sys.exit("richiesta non valida")
         # fra tre secondi, per lasciar rispondere il pannello
-        esegui("systemd-run", "--collect", "--on-active=3", "--timer-property=AccuracySec=1s",
-               "systemctl", "poweroff" if comando == "spegni" else "reboot")
+        esegui("systemd-run", "--collect", "--on-active=3", "--timer-property=AccuracySec=1s", QUESTO, comando + "-ora")
+    elif comando in ("spegni-ora", "riavvia-ora") and not a:
+        dopo_avvio("poweroff" if comando == "spegni-ora" else "reboot")
+    elif comando == "avvio-gira" and len(a) == 1:
+        gira_avvio(a[0])
+    elif comando == "avvio-rifai" and not a:
+        rifai_avvio()
     elif comando.startswith("vpn-"):
         if a:
             sys.exit("richiesta non valida")
