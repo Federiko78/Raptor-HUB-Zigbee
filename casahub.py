@@ -1381,10 +1381,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.56"
+VERSIONE = "0.2.57"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.57", [("migliorato", "Tolto il tasto «+ Aggiungi Wi-Fi» in alto nella pagina dei dispositivi.")]),
     ("0.2.56", [("nuovo", "App Raptor Hub: in alto, sotto il nome della pagina, si legge la versione installata."),
                 ("migliorato", "Nello screensaver la versione è scritta «Raptor Hub version», senza «App».")]),
     ("0.2.55", [("nuovo", "App Raptor Hub: nella rotellina c'è «Aggiorna l'app», che prende la versione nuova e la installa dopo la tua conferma. Serve l'app 1.9 o successiva.")]),
@@ -13901,7 +13902,6 @@ html[data-app] .btn.associa.nome-centrale{display:flex!important}
  .passi i{flex:1;height:5px;border-radius:3px;background:var(--linea)} .passi i.fatto{background:var(--accento)}
  .riquadro .azioni{margin-top:18px}
  #esito{margin-top:14px;color:var(--accento)} #esito.errore{color:var(--rosso)}
- #wifi li{margin:8px 0;line-height:1.5} #wifi ol{padding-left:20px} #wifi .azioni{justify-content:flex-end;margin-top:18px}
  #voci .dati{margin-top:10px;font-family:monospace;overflow-wrap:anywhere;line-height:1.6}
  #menu .btn{display:block;width:100%;margin-top:10px;padding:13px}
  .t-tessere{justify-content:flex-start;gap:12px}
@@ -13960,7 +13960,7 @@ html[data-app] .btn.associa.nome-centrale{display:flex!important}
   #voci-menu button{font-size:calc(13px + var(--piu,0px)*.5);letter-spacing:.5px;padding:13px 16px;border-bottom:1px solid var(--linea)}
   #sotto[hidden]{display:none} #sotto button{padding-left:34px}
   #adesso{flex-basis:100%;order:0}
-  header .azioni{display:grid;grid-template-columns:1fr 1fr;width:100%} header .azioni .btn{padding:11px 6px}
+  header .azioni{display:grid;grid-template-columns:1fr 1fr;width:100%} header .azioni .btn{padding:11px 6px} header .azioni #segnale{grid-column:1/-1}
   main{padding:14px 14px 10px}
   #ver{position:static;text-align:right;padding:0 14px 12px}
  }
@@ -13992,7 +13992,7 @@ html[data-app] .btn.associa.nome-centrale{display:flex!important}
 <main>
  <header><div><h1 id="titolo">Controllo casa</h1><div class="muto" id="conta"></div></div>
   <div id="adesso" hidden><b></b><span></span></div>
-  <div class="azioni"><button class="btn giallo" id="add">+ Aggiungi Zigbee</button><button class="btn giallo" id="addshelly">+ Aggiungi Shelly</button><button class="btn giallo" id="addwifi">+ Aggiungi Wi-Fi</button><button class="btn" id="stop" hidden>Annulla</button><button class="btn" id="sync">Sincronizza</button><button class="btn" id="scan">Scansiona</button><button class="btn" id="segnale">Segnale</button></div></header>
+  <div class="azioni"><button class="btn giallo" id="add">+ Aggiungi Zigbee</button><button class="btn giallo" id="addshelly">+ Aggiungi Shelly</button><button class="btn" id="stop" hidden>Annulla</button><button class="btn" id="sync">Sincronizza</button><button class="btn" id="scan">Scansiona</button><button class="btn" id="segnale">Segnale</button></div></header>
  <div id="avvisi"><div id="pair"></div><div id="msg"></div></div>
  <div id="vista"></div>
 </main></div>
@@ -14008,12 +14008,6 @@ html[data-app] .btn.associa.nome-centrale{display:flex!important}
  <div id="shelly-stato" role="status"><i class="rotella"></i><span></span></div>
  <div id="shelly-lista" class="associa-lista"></div><div id="shelly-modulo"></div>
  <div class="azioni"><button class="btn" id="shelly-ancora">Cerca di nuovo</button><button class="btn" id="shelly-fine">Chiudi</button></div></dialog>
-<dialog id="wifi"><h3>Aggiungi <span class="giallo">dispositivo Wi-Fi</span></h3>
- <ol><li>Collega il telefono alla rete Wi-Fi di casa a 2,4 GHz.</li><li>Premi <b>Sono pronto</b> qui sotto.</li>
- <li>Sul dispositivo tieni premuto il pulsante (di solito 5 secondi) finché la spia lampeggia.</li>
- <li>Nell'app Tuya Smart o Smart Life tocca <b>+</b>, poi Aggiungi dispositivo, e segui l'app.</li></ol>
- <div class="muto">Il pannello aspetta 5 minuti e mostra il dispositivo appena compare.</div>
- <div class="azioni"><button class="btn" id="wifi-no">Chiudi</button><button class="btn giallo" id="wifi-si">Sono pronto</button></div></dialog>
 <dialog id="disp"><h3></h3><div id="disp-corpo"></div><div class="azioni"><button class="btn" id="disp-chiudi">Chiudi</button></div></dialog>
 <dialog id="menu"><h3></h3><div class="muto"></div><div id="voci"></div></dialog>
 <dialog id="avviso" aria-labelledby="avviso-titolo"><h3 id="avviso-titolo"><span></span></h3><p></p><input type="text" aria-label="Valore">
@@ -20360,7 +20354,7 @@ async function aggiorna(){
       document.documentElement.dataset.nascoste = dati.menu.nascoste.join(" ");
       document.documentElement.dataset.ordine = dati.menu.ordine.join(" "); applicaMenu()}
     statoLavori();
-    $("#add").disabled = $("#addwifi").disabled = dati.pairing.in_corso;
+    $("#add").disabled = dati.pairing.in_corso;
     statoSegnale(dati.misura);
     $("#stop").hidden = !dati.pairing.in_corso;
     avvisoBreve("pair", $("#cerca").open ? "" : dati.pairing.messaggio, dati.pairing.in_corso);
@@ -20478,7 +20472,6 @@ async function cercaCon(ident, via){
 $("#cerca-fine").onclick = () => {if(dati.pairing.in_corso) invia("/api/pairing/annulla"); else $("#cerca").close()};
 $("#cerca").addEventListener("cancel", ()=>{if(dati.pairing.in_corso) invia("/api/pairing/annulla")});     // tasto Esc
 $("#cerca").addEventListener("close", ()=>aggiorna());
-$("#addwifi").onclick = () => $("#wifi").showModal();
 // ------- Shelly
 let shellyVisto = "", shellyGiro = null, shellyScelto = "";
 async function cercaShelly(){
@@ -20533,12 +20526,6 @@ function moduloShelly(ssid, reti){
 $("#addshelly").onclick = () => {$("#shelly").showModal(); cercaShelly()};
 $("#shelly-ancora").onclick = cercaShelly;
 $("#shelly-fine").onclick = () => {$("#shelly-modulo").replaceChildren(); $("#shelly").close(); aggiorna()};
-$("#wifi-no").onclick = () => $("#wifi").close();
-$("#wifi-si").onclick = async () => {
-  $("#wifi").close();
-  const r = await invia("/api/wifi");
-  if(!r.ok){const j = await r.json().catch(()=>({})); avvisa("Non disponibile", j.detail || "Errore")}
-};
 $("#chiudi").onclick = () => $("#scelta").close();
 $("#stop").onclick = () => invia("/api/pairing/annulla");
 // se sul telefono la Dashboard e nascosta si apre sulla prima voce visibile
