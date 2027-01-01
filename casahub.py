@@ -1334,10 +1334,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.49"
+VERSIONE = "0.2.50"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.50", [
+        ("nuovo", "Energia: in tutte le grafiche c'è in basso la fascia dei costi, con Oggi, Settimana, Mese e Anno: quanto hai speso, quanto hai risparmiato con il fotovoltaico e quanto hai ricavato."),
+        ("corretto", "Energia, grafica «Attuale»: con la pinza sul contatore tornano gli euro di settimana, mese e anno."),
+    ]),
     ("0.2.49", [
         ("migliorato", "Energia, in tutte le grafiche: Generale a sinistra, Fotovoltaico a destra, la casa al centro o sotto. Generale in giallo, Fotovoltaico in verde, consumo della casa in rosso."),
         ("corretto", "Energia: non compare più «−0» al posto di zero."),
@@ -12436,6 +12440,34 @@ PAGINA = """<!doctype html>
 .sc-porcellana .sc-pieno.prod{fill:#059669}
 .sc-porcellana .sc-pieno.cons{fill:#dc2626}
 
+/* la fascia dei costi */
+#en-scena .sc-tutto{transform-origin:0 0}
+.sc-costi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:0 12px 12px;box-sizing:border-box;line-height:1.25;text-align:left;text-transform:none;letter-spacing:0;font-variant-numeric:tabular-nums;
+  --co-bg:var(--card);--co-testo:var(--testo);--co-muto:var(--muto);--co-g:#c68a00;--co-v:var(--verde);--co-bordo:1px solid var(--bordo-card);--co-ombra:none}
+.sc-costi[hidden]{display:none}
+.sc-costi .co-cella{box-sizing:border-box;min-width:0;border-radius:18px;padding:8px 12px;background:var(--co-bg);color:var(--co-testo);border:var(--co-bordo);box-shadow:var(--co-ombra)}
+.sc-costi small{display:block;font-size:15px;font-weight:800;color:var(--co-muto)}
+.sc-costi .co-riga{display:flex;justify-content:space-between;align-items:baseline;gap:4px;min-width:0}
+.sc-costi .co-voce b{display:block;font-size:24px;font-weight:800;white-space:nowrap}
+.sc-costi .co-voce span{display:block;font-size:12px;font-weight:700;color:var(--co-muto)}
+.sc-costi .co-voce.spesi b{color:var(--co-g)} .sc-costi .co-voce.risparmiati b,.sc-costi .co-voce.prodotti b{color:var(--co-v)}
+.sc-costi .co-voce.ricavati b{font-size:19px}
+.sc-costi .co-riga.stretta b{font-size:19px} .sc-costi .co-riga.stretta .ricavati b{font-size:15px}
+.sc-tutto.stretto .sc-costi{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:0 8px 10px}
+.sc-tutto.stretto .co-cella{border-radius:14px;padding:8px 10px}
+.sc-tutto.stretto .co-riga{flex-direction:column;align-items:stretch;gap:1px}
+.sc-tutto.stretto .co-voce{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:baseline;gap:6px}
+.sc-tutto.stretto .co-voce b,.sc-tutto.stretto .co-voce.ricavati b{font-size:17px}
+.en-s-flusso .sc-costi{--co-bg:#182238;--co-testo:#eef3fd;--co-muto:#a8b5d2;--co-g:#ffd27a;--co-v:#5ee6ab;--co-bordo:1px solid rgba(150,175,235,.16)}
+.en-s-serbatoi .sc-costi{--co-bg:#fff;--co-testo:#14213d;--co-muto:#4a5266;--co-g:#8a5a00;--co-v:#047857;--co-bordo:0;--co-ombra:0 10px 20px -16px rgba(20,33,61,.45)}
+.en-s-porcellana .sc-costi{--co-bg:#eef1f5;--co-testo:#1f2937;--co-muto:#4b5563;--co-g:#8a5a00;--co-v:#047857;--co-bordo:0;--co-ombra:4px 4px 10px #cbd2dc,-4px -4px 10px #fff}
+.en-s-contatore .sc-costi{--co-bg:#1d1914;--co-testo:#f6ecd9;--co-muto:#cdbb98;--co-g:#ffd166;--co-v:#7fdca8;--co-bordo:1px solid #4a3f2e}
+.en-s-led .sc-costi{--co-bg:#0b0d12;--co-testo:#fff;--co-muto:#c6ccda;--co-g:#ffd166;--co-v:#3dff9a;--co-bordo:2px solid #262b36}
+#pinze>.sc-costi{grid-column:1/-1;flex:1 1 100%;padding:0;container-type:inline-size}
+@media (max-width:1150px){#pinze>.sc-costi{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){#pinze>.sc-costi .co-riga{flex-direction:column;align-items:stretch} #pinze>.sc-costi .co-voce{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:baseline;gap:6px} #pinze>.sc-costi .co-voce b{font-size:17px}}
+::where([data-tocco][data-tema="scuro"]) #pinze>.sc-costi{--co-bg:var(--lastra);--co-bordo:1px solid rgba(150,175,235,.12);--co-ombra:var(--rilievo);--co-g:#ffd27a}
+
 /* i nomi delle pinze, sotto la scena */
 #en-nomi{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:10px 0}
 .en-nome-pinza{display:flex;align-items:center;gap:8px;border:1px solid var(--bordo-card);background:var(--card);border-radius:12px;padding:6px 8px 6px 12px;font-size:14px}
@@ -17631,10 +17663,10 @@ function modelloEnergia(j, vista){
     : per==="mese" ? adesso.getDate()-1 : adesso.getMonth();
   const totali = {};
   for(const [k] of PERIODI) totali[k] = {c: somma(voci.filter(x=>!x.fv).map(x=>x.totali[k])), p: somma(voci.filter(x=>x.fv).map(x=>x.totali[k])),
-    r: rete && rete.totali ? rete.totali[k].prel : 0};
+    r: rete && rete.totali ? rete.totali[k].prel : 0, i: rete && rete.totali ? rete.totali[k].imm : 0};
   // con la pinza sul contatore gli euro contano su quello che passa dalla rete, non su tutta la casa
   const wr = !rete ? null : rete.muto || rete.watt===null || rete.watt===undefined ? null : rete.watt;
-  return {usa, fv, rete, wc, wp, wr, netto, kc, kp, prel, imm, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
+  return {usa, fv, rete, wc, wp, wr, netto, kc, kp, prel, imm, al_kwh: {preso: j.prezzo||0, dato: j.prezzo_fv||0}, periodo:per, indietro:vista.indietro, titolo:j.grafico.titolo, quando, ora, totali,
     nSole: nomeDi(voci.filter(c=>c.fv), "Fotovoltaico"), nCasa: nomeDi(voci.filter(c=>!c.fv), "Casa"), nRete: rete ? nomeDi([rete], "Rete") : "Rete",
     verso: netto===null ? null : netto>=PARI ? "immette" : netto<=-PARI ? "preleva" : "pari",
     colonne: gruppi(j, d, "sopra"), prezzo: rete ? null : j.prezzo, prezzo_fv: rete ? null : j.prezzo_fv,
@@ -17680,6 +17712,41 @@ function riparto(){
     metti1(sole, p.sole, "da "+corto(m.nSole,18), true);
     metti1(rete, p.rete, m.rete ? "da "+corto(m.nRete,18) : "dalla rete", !immette);
     metti1(via, p.via, "vanno in rete", immette);
+    return true;
+  }};
+}
+
+// la fascia dei costi, sotto la grafica: oggi, settimana, mese e anno insieme
+const inSoldi = v => v>=1000 ? v.toLocaleString("it-IT",{style:"currency", currency:"EUR", maximumFractionDigits:0, useGrouping:true}) : inEuro(v);
+function vociCosti(m, k){
+  const t = m.totali[k], p = m.al_kwh.preso, v = m.al_kwh.dato, voci = [];
+  if(m.rete){
+    if(p) voci.push(["spesi", t.r*p]);
+    if(p && m.fv && m.usa) voci.push(["risparmiati", Math.max(0, t.c-t.r)*p]);
+    if(v) voci.push(["ricavati", t.i*v]);
+  }else{
+    if(p && m.usa) voci.push(["spesi", t.c*p]);
+    if(v && m.fv) voci.push(["prodotti", t.p*v]);
+  }
+  return voci;
+}
+function fasciaCosti(){
+  const box = el("div","","sc-costi");
+  const celle = PERIODI.map(([k,nome])=>{
+    const c = el("div","","co-cella"), riga = el("div","","co-riga"); metti(c, el("small",nome), riga); box.append(c);
+    return {k, riga};
+  });
+  return {box, aggiorna(m){
+    const si = vociCosti(m, "giorno").length>0;
+    vedi(box, si); if(!si) return false;
+    for(const {k, riga} of celle){
+      const voci = vociCosti(m, k), impronta = JSON.stringify(voci.map(x=>[x[0], inSoldi(x[1])]));
+      if(riga.dataset.impronta===impronta) continue;
+      riga.dataset.impronta = impronta;
+      riga.replaceChildren(...voci.map(([che, v])=>metti(el("div","","co-voce "+che), el("b",inSoldi(v)), el("span",che))));
+    }
+    // quando le cifre diventano lunghe si stringono i caratteri
+    for(const {riga} of celle){riga.classList.remove("stretta"); riga.classList.toggle("stretta", riga.clientWidth>0 && riga.scrollWidth>riga.clientWidth+1)}
     return true;
   }};
 }
@@ -18092,7 +18159,7 @@ const SCENE_ENERGIA = {flusso:scenaFlusso, serbatoi:scenaSerbatoi, contatore:sce
 function adattaScena(){
   const box = $("#en-scena");
   if(!box || box.hidden || !box.scena) return;
-  const radice = $("#energia"), W = radice.clientWidth, sc = box.scena.nodo, dati = document.documentElement.dataset;
+  const radice = $("#energia"), W = radice.clientWidth, sc = box.scena.tutto, dati = document.documentElement.dataset;
   if(!W) return;
   const tocco = "tocco" in dati, zoom = parseFloat(document.documentElement.style.zoom) || 1;
   const largo = W>=760 && !(tocco && innerHeight>innerWidth);
@@ -18102,14 +18169,18 @@ function adattaScena(){
   const nomi = $("#en-nomi"), sotto = nomi.hidden || !nomi.offsetHeight ? 0 : nomi.offsetHeight+14;
   const libero = innerHeight/zoom-alto-($("#barra-tocco")?.offsetHeight||0)-8-sotto;
   let s, largoVero;
+  // sul monitor si rimpicciolisce di piu per non far scorrere la pagina; nell'app si legge meglio scorrendo
+  const monitor = tocco && !("app" in dati);
   if(largo){
     sc.style.width = "1224px";
-    s = tocco ? Math.max(Math.min(W/1224, libero/610), Math.min(W/1224, 0.7)) : Math.min(W/1224, 1.2);
+    // sta tutto nello schermo finche resta leggibile; sui monitor piccoli ci sta il disegno e la fascia dei costi si scorre
+    const intero = Math.min(W/1224, libero/sc.offsetHeight), minimo = monitor ? 0.55 : 0.7;
+    s = !tocco ? Math.min(W/1224, 1.2) : intero >= minimo ? intero : Math.max(Math.min(W/1224, libero/box.scena.nodo.offsetHeight), Math.min(W/1224, minimo));
     largoVero = 1224;
   }else{
     largoVero = Math.max(300, Math.min(600, W));
     sc.style.width = largoVero+"px";
-    s = tocco && W>600 ? Math.max(1, Math.min(W/600, libero/sc.offsetHeight)) : 1;
+    s = tocco && W>600 ? Math.max(monitor ? 0.75 : 1, Math.min(W/600, libero/sc.offsetHeight)) : 1;
   }
   sc.style.transform = s===1 ? "none" : "scale("+s.toFixed(4)+")";
   box.style.width = Math.floor(largoVero*s)+"px";
@@ -18123,9 +18194,12 @@ function disegnaScena(j){
   if(box.dataset.chiave!==chiave){
     box.dataset.chiave = chiave; box.className = "en-s-"+stile; box.largo = largo;
     box.scena = SCENE_ENERGIA[stile](largo);
-    box.replaceChildren(box.scena.nodo);
+    box.scena.costi = fasciaCosti();
+    box.scena.tutto = metti(el("div","","sc-tutto "+(largo?"largo":"stretto")), box.scena.nodo, box.scena.costi.box);
+    box.replaceChildren(box.scena.tutto);
   }
-  box.scena.aggiorna(modelloEnergia(j, vistaEnergia));
+  const m = modelloEnergia(j, vistaEnergia);
+  box.scena.aggiorna(m); box.scena.costi.aggiorna(m);
   pinzeSotto(j);
   adattaScena();
 }
@@ -18287,10 +18361,6 @@ async function caricaEnergia(primaVolta){
       tab.append(el("span",nome,"muto"), el("b",inKwh(t.prel)), el("b",inKwh(t.imm)));
     }
     s.append(tab);
-    if(j.prezzo || j.prezzo_fv){
-      const t = r.totali.giorno;
-      s.append(el("div",["Oggi", j.prezzo ? "spesi "+inEuro(t.prel*j.prezzo) : "", j.prezzo_fv ? "ricavati "+inEuro(t.imm*j.prezzo_fv) : ""].filter(Boolean).join(", "),"muto"));
-    }
     return s;
   };
   // con un solo Shelly il riepilogo sta di fianco alle schede; con piu di uno ognuno ha il suo, sotto le sue
@@ -18306,8 +18376,10 @@ async function caricaEnergia(primaVolta){
     pinze.replaceChildren(...(j.rete ? [cartaRete(j.rete)] : []), ...pinzeInOrdine(j).map(carta), ...(tutto ? [tutto] : []));
   }
   if(!nuova){
-    const rip = riparto();
-    if(rip.aggiorna(modelloEnergia(j, vistaEnergia))) pinze.prepend(rip.box);
+    const rip = riparto(), m = modelloEnergia(j, vistaEnergia);
+    if(rip.aggiorna(m)) pinze.prepend(rip.box);
+    // senza pinza sul contatore gli euro sono gia scritti nelle schede
+    if(j.rete){const costi = fasciaCosti(); pinze.append(costi.box); costi.aggiorna(m)}
   }
   for(const b of $("#en-periodi").children) b.classList.toggle("giallo", b.dataset.periodo===chiesto.periodo);
   $("#en-titolo").textContent = j.grafico.titolo;
