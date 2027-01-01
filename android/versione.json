@@ -1,9 +1,9 @@
 {
- "versione": "1.10",
- "codice": 11,
- "dimensione": 1174029,
- "sha256": "bd6ce393aa5fa78dc319cd031aa20df517abd334c6fe9a8a7c3bb001a9362934",
+ "versione": "1.11",
+ "codice": 12,
+ "dimensione": 1169933,
+ "sha256": "61daf72c7af8a6a6e40a1aeae2e28dbb2f51dbf37679afa9309b7fd3c9fdbd58",
  "novita": [
-  "Versione di prova: è uguale alla 1.9 e serve a controllare che l'aggiornamento funzioni."
+  "L'aggiornamento si scarica dal browser: così Google Play Protect non segnala più l'app come dannosa."
  ]
 }

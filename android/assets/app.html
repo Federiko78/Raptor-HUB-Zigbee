@@ -91,14 +91,9 @@ const MODI = {
       if(s.fase==="nuova"){
         const elenco = el("ul","","novita");
         (s.novita||[]).forEach(n=>elenco.append(el("li",n)));
-        cose.push(el("p","C'è la versione "+s.versione+" (ora hai la "+s.mia+")."), elenco, tasto("Aggiorna",()=>vai("scarica"),"giallo"), chiudi("Non ora"));
+        cose.push(el("p","C'è la versione "+s.versione+" (ora hai la "+s.mia+")."), elenco, tasto("Scarica",()=>vai("scarica"),"giallo"), chiudi("Non ora"));
       }
-      if(s.fase==="scarico"){
-        const barra = el("div","","barra"), i = el("i"); i.style.width = s.parte+"%"; barra.append(i);
-        cose.push(el("p","Scarico… "+s.parte+"%"), barra);
-      }
-      if(s.fase==="permesso") cose.push(el("p","La prima volta devi permettere a Raptor Hub di installare app. Tocca Consenti, attiva l'interruttore e torna indietro."), tasto("Consenti",()=>vai("consenti"),"giallo"), chiudi("Non ora"));
-      if(s.fase==="installo") cose.push(el("p","Android ti chiede conferma: tocca Aggiorna. Alla fine l'app si chiude, riaprila."), chiudi());
+      if(s.fase==="browser") cose.push(el("p","Si è aperto il browser. Quando ha finito di scaricare, apri il file RaptorHub.apk e tocca Aggiorna."), el("p","La prima volta Android può chiederti di permettere al browser di installare app.","piccolo"), tasto("Scarica di nuovo",()=>vai("scarica")), chiudi());
       if(s.fase==="errore") cose.push(el("p",s.testo), tasto("Riprova",()=>vai("aggiorna"),"giallo"), chiudi());
       dentro.replaceChildren(...cose);
     };

@@ -59,7 +59,7 @@ La vista del monitor a tutto schermo su telefono e tablet, in verticale e in ori
 1. Dal telefono scarica [RaptorHub.apk](https://github.com/Federiko78/Raptor-HUB-Zigbee/raw/main/android/RaptorHub.apk) e aprilo (Android chiede di consentire l'installazione).
 2. Scrivi l'indirizzo della Raspberry, poi la password del pannello: la chiede solo la prima volta.
 
-**Aggiornare l'app** (dalla versione 1.9): rotellina → **Aggiorna l'app**. L'app legge da questo repository se c'è una versione nuova, la scarica, la controlla e apre l'installazione, che va confermata. La prima volta Android chiede di permettere a Raptor Hub di installare app. Serve internet e che il repository sia pubblico.
+**Aggiornare l'app** (dalla versione 1.11): rotellina → **Aggiorna l'app**. L'app legge da questo repository se c'è una versione nuova e la fa scaricare dal browser; poi si apre il file e si conferma l'installazione. L'app non installa niente da sola: un'app fuori dal Play Store che lo fa viene bloccata da Google Play Protect. Serve internet e che il repository sia pubblico.
 
 Serve Raptor Hub 0.2.31 o successivo. La rotellina apre il pannello completo e le impostazioni dell'app. Dallo screensaver si entra tenendo premuto un secondo e mezzo.
 
