@@ -1381,10 +1381,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.57"
+VERSIONE = "0.2.58"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.58", [("nuovo", "Impostazioni → Rete: «Cambia rete Wi-Fi». Se la password è sbagliata resta la rete di prima. Serve una volta sola rilanciare abilita-sistema.sh."),
+                ("nuovo", "Senza cavo e senza Wi-Fi, dopo un paio di minuti Raptor Hub accende la sua rete «RaptorHub-…» (password 12345678, si può cambiare): ti colleghi col telefono e scegli il Wi-Fi di casa."),
+                ("migliorato", "Se il Wi-Fi di casa sparisce (per esempio dopo un blackout) Raptor Hub si ricollega da solo quando torna."),
+                ("corretto", "Aggiunta di uno Shelly nuovo con Raptor Hub collegato in Wi-Fi: alla fine torna da solo alla rete di casa.")]),
     ("0.2.57", [("migliorato", "Tolto il tasto «+ Aggiungi Wi-Fi» in alto nella pagina dei dispositivi.")]),
     ("0.2.56", [("nuovo", "App Raptor Hub: in alto, sotto il nome della pagina, si legge la versione installata."),
                 ("migliorato", "Nello screensaver la versione è scritta «Raptor Hub version», senza «App».")]),
@@ -4566,7 +4570,7 @@ def cerca_shelly():
 
 def configura_shelly(ssid, rete, password):
     """Entra nella rete dello Shelly nuovo, gli da il Wi-Fi di casa e lo aspetta nella rete."""
-    shelly_stato["messaggio"] = f"Mi collego a {ssid}..."
+    shelly_stato["messaggio"] = f"Mi collego a {ssid}... Se usi Raptor Hub in Wi-Fi, per un minuto la pagina può non rispondere."
     sistema("wifi-collega", ssid)
     try:
         x = None
@@ -6381,12 +6385,12 @@ def leggi_comando(*comando):
         return ""
 
 
-def sistema(*argomenti):
+def sistema(*argomenti, dati=None):
     """Chiede un'operazione da amministratore all'aiutante."""
     if not AIUTANTE.exists():
         raise HTTPException(409, "Prima abilita le impostazioni di sistema (vedi le istruzioni nella pagina)")
     try:
-        r = subprocess.run(["sudo", "-n", str(AIUTANTE), *argomenti], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["sudo", "-n", str(AIUTANTE), *argomenti], input=dati, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         raise HTTPException(502, f"Comando non riuscito: {e}")
     if r.returncode:
@@ -6514,7 +6518,7 @@ VOCI_REGISTRO = {
     "/api/nome": ("impostazioni", "Nome del pannello cambiato"), "/api/password": ("impostazioni", "Password cambiata"),
     "/api/configura": ("impostazioni", "Credenziali Tuya salvate"), "/api/telegram": ("impostazioni", "Telegram modificato"), "/api/ntfy": ("impostazioni", "Allarme che suona modificato"),
     "/api/email": ("impostazioni", "Email modificata"),
-    "/api/luogo": ("impostazioni", "Città per alba e tramonto cambiata"), "/api/backup": ("impostazioni", "Backup creato"), "/api/backup/ripristina": ("impostazioni", "Ripristino da un backup"), "/api/rete": ("impostazioni", "Impostazioni di rete cambiate"), "/api/ora": ("impostazioni", "Data e ora modificate"),
+    "/api/luogo": ("impostazioni", "Città per alba e tramonto cambiata"), "/api/backup": ("impostazioni", "Backup creato"), "/api/backup/ripristina": ("impostazioni", "Ripristino da un backup"), "/api/rete": ("impostazioni", "Impostazioni di rete cambiate"), "/api/wificasa/collega": ("impostazioni", "Richiesto il collegamento a una rete Wi-Fi"), "/api/wificasa/password": ("impostazioni", "Password della rete di Raptor Hub cambiata"), "/api/ora": ("impostazioni", "Data e ora modificate"),
     "/api/vpn": ("impostazioni", "Comando VPN"), "/api/stanze": ("impostazioni", "Stanze modificate"),
     "/api/automazioni": ("automazioni", "Automazioni modificate"), "/api/pairing": ("impostazioni", "Ricerca di nuovi dispositivi"),
     "/api/dispositivo": ("impostazioni", "Dispositivo rinominato o rimosso"), "/api/sistema": ("impostazioni", "Riavvio o spegnimento richiesto"),
@@ -6648,9 +6652,35 @@ def comandabile_dal_monitor(ident):
         raise HTTPException(403, "Si comanda da telefono o computer")
 
 
+# la rete di configurazione che Raptor Hub accende quando resta senza rete
+AP_ACCESO = Path("/run/casahub-ap.json")        # scritto dall'aiutante finche e accesa
+STATO_WIFI = Path("/run/casahub-wifi.json")     # a che punto e il collegamento al Wi-Fi di casa
+RETI_VISTE = Path("/run/casahub-reti.json")     # le reti viste prima di accenderla
+SCHEDA_WIFI = Path("/sys/class/net/wlan0")
+AP_INDIRIZZI = "10.42.0."
+SOLO_DALLA_RETE_PROPRIA = {("GET", "/wifi"), ("GET", "/api/wificasa"), ("POST", "/api/wificasa/cerca"), ("POST", "/api/wificasa/collega")}
+
+
+def dalla_rete_propria(richiesta):
+    """Vero per un telefono collegato alla rete di configurazione di Raptor Hub."""
+    return bool(richiesta.client) and richiesta.client.host.startswith(AP_INDIRIZZI) and AP_ACCESO.exists()
+
+
 @app.middleware("http")
 async def solo_collegati(richiesta: Request, avanti):
     percorso = richiesta.url.path
+    if dalla_rete_propria(richiesta):
+        # senza password del pannello, ma solo la scelta del Wi-Fi: niente comandi e niente impostazioni
+        richiesta.state.schermo = False
+        if (richiesta.method, percorso) in SOLO_DALLA_RETE_PROPRIA:
+            risposta = await avanti(richiesta)
+        elif richiesta.method == "GET" and not percorso.startswith("/api/"):
+            return RedirectResponse("/wifi", status_code=303)
+        else:
+            return JSONResponse({"detail": "da questa rete si può solo scegliere il Wi-Fi"}, status_code=403)
+        risposta.headers["X-Frame-Options"] = "DENY"
+        risposta.headers["Cache-Control"] = "no-store"
+        return risposta
     dentro = collegato(richiesta.cookies.get("casa"))
     richiesta.state.schermo = not dentro and da_dentro(richiesta) and permesso_allo_schermo(richiesta.method, percorso)
     if percorso != "/accesso" and not dentro and not richiesta.state.schermo:
@@ -9135,6 +9165,130 @@ def api_esito_rete(comando: str, x_casa: str = Header(default="")):
         raise HTTPException(404, "comando sconosciuto")
     sistema("rete-" + comando)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- Wi-Fi di casa e rete di configurazione
+
+ATTESA_AP = 120         # secondi senza nessuna rete prima di accendere quella di Raptor Hub
+RIPROVA_CASA = 180      # con la nostra rete accesa, ogni quanto si riprova quella di casa
+
+
+class WifiCasa(BaseModel):
+    rete: str
+    password: str = ""
+    nascosta: bool = False
+
+
+class PasswordRete(BaseModel):
+    password: str
+
+
+def wifi_pronto():
+    if not aiutante_aggiornato(10):
+        raise HTTPException(409, "Prima rilancia una volta abilita-sistema.sh (istruzioni nella pagina)")
+
+
+@app.get("/wifi", response_class=HTMLResponse)
+def pagina_wifi():
+    return PAGINA_WIFI
+
+
+@app.get("/api/wificasa")
+def api_wificasa(richiesta: Request):
+    pronto = aiutante_aggiornato(10) and SCHEDA_WIFI.exists()
+    esito = {"abilitato": AIUTANTE.exists(), "pronto": pronto, "scheda": SCHEDA_WIFI.exists(),
+             "nome": os.uname().nodename, "porta": PORTA, "stato": leggi_json(STATO_WIFI, None),
+             "reti": leggi_json(RETI_VISTE, []), "accesa": leggi_json(AP_ACCESO, None)}
+    if pronto and not dalla_rete_propria(richiesta):
+        try:
+            x = json.loads(sistema("ap-info"))
+            esito.update(nome_ap=x["nome"], di_fabbrica=x["di_fabbrica"], salvate=x["salvate"], collegata=x["collegata"])
+        except (HTTPException, ValueError, KeyError):
+            esito.update(nome_ap="", di_fabbrica=True, salvate=[], collegata="")
+    return esito
+
+
+@app.post("/api/wificasa/cerca")
+def api_cerca_wifi(richiesta: Request, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    wifi_pronto()
+    if AP_ACCESO.exists():        # con la nostra rete accesa la scheda non vede le altre: vale l'elenco di prima
+        return {"reti": leggi_json(RETI_VISTE, [])}
+    try:
+        return {"reti": json.loads(sistema("casa-cerca"))}
+    except ValueError:
+        raise HTTPException(502, "Ricerca delle reti non riuscita")
+
+
+@app.post("/api/wificasa/collega")
+def api_collega_wifi(w: WifiCasa, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    wifi_pronto()
+    sistema("casa-collega", dati=json.dumps({"rete": w.rete, "password": w.password, "nascosta": w.nascosta}))
+    return {"ok": True}
+
+
+@app.post("/api/wificasa/password")
+def api_password_rete(p: PasswordRete, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    wifi_pronto()
+    sistema("ap-password", dati=json.dumps({"password": p.password}))
+    return {"ok": True}
+
+
+@app.post("/api/wificasa/{comando}")
+def api_rete_propria(comando: str, x_casa: str = Header(default="")):
+    controlla_origine(x_casa)
+    if comando not in ("prova", "spegni"):
+        raise HTTPException(404, "comando sconosciuto")
+    wifi_pronto()
+    sistema("ap-su", "prova") if comando == "prova" else sistema("ap-giu")
+    return {"ok": True}
+
+
+def passo_wifi(memoria, adesso, ora):
+    """Un giro del controllo: accende la rete di Raptor Hub se non ce n'e nessuna, la spegne quando non serve piu."""
+    if not aiutante_aggiornato(10) or not SCHEDA_WIFI.exists() or leggi_comando("systemctl", "is-active", "casahub-wifi-lavoro") == "active":
+        memoria.pop("senza", None)                     # aiutante vecchio, niente Wi-Fi, o sta gia lavorando
+        return
+    sul_wifi = leggi_comando("nmcli", "-g", "GENERAL.CONNECTION", "device", "show", "wlan0")
+    if sul_wifi == "casahub-shelly":                   # sto parlando con uno Shelly nuovo
+        memoria.pop("senza", None)
+        return
+    strada = bool(leggi_comando("ip", "-4", "route", "show", "default"))
+    accesa = leggi_json(AP_ACCESO, None)
+    if accesa is not None:
+        memoria.pop("senza", None)
+        if sul_wifi != "raptorhub-ap":                  # il segno e rimasto ma la rete non c'e piu
+            sistema("ap-giu")
+        elif accesa.get("fine"):                        # accesa a mano per provarla: dura dieci minuti
+            if ora >= accesa["fine"]:
+                sistema("ap-giu")
+        elif strada:                                    # e tornato il cavo
+            sistema("ap-giu")
+        elif adesso - memoria.setdefault("riprovato", adesso) >= RIPROVA_CASA:
+            memoria["riprovato"] = adesso
+            sistema("ap-riprova")
+        return
+    memoria.pop("riprovato", None)
+    if strada:
+        memoria.pop("senza", None)
+    elif adesso - memoria.setdefault("senza", adesso) >= ATTESA_AP:
+        memoria.pop("senza")
+        annota("avvisi", "Nessuna rete: accendo la rete di configurazione di Raptor Hub")
+        sistema("ap-su")
+
+
+def segui_wifi():
+    memoria = {}
+    while True:
+        time.sleep(10)
+        try:
+            passo_wifi(memoria, time.monotonic(), time.time())
+        except HTTPException as e:
+            print("Wi-Fi:", e.detail, flush=True)
+        except Exception as e:
+            print("Errore Wi-Fi:", repr(e), flush=True)
 
 
 # ---------------------------------------------------------------- monitor touch: pagina, permessi, impostazioni
@@ -12734,6 +12888,99 @@ $("form").onsubmit = async e => {
     const j = await r.json().catch(()=>({})); $("#errore").textContent = j.detail || "Errore";
   }catch(x){$("#errore").textContent="Sistema non raggiungibile"}
 };
+</script></body></html>"""
+
+
+PAGINA_WIFI = r"""<!doctype html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raptor Hub - Wi-Fi di casa</title>
+<style>
+ :root{color-scheme:dark}
+ [hidden]{display:none!important}
+ *{box-sizing:border-box}
+ body{margin:0;min-height:100vh;padding:20px 16px 40px;background:radial-gradient(120% 70% at 50% 0,#1a2340,#0b0f1c 70%);background-attachment:fixed;color:#e9edf7;font:16px Inter,"Segoe UI",system-ui,sans-serif}
+ main{width:min(440px,100%);margin:0 auto}
+ h1{margin:6px 0 0;font-size:24px;letter-spacing:4px;font-weight:900} h1 span{color:#f6b53d}
+ h2{margin:18px 0 6px;font-size:19px}
+ p{margin:6px 0 14px;color:#b9c2da;line-height:1.5}
+ .rete{display:flex;align-items:center;gap:12px;width:100%;margin:0 0 8px;padding:14px;border-radius:16px;border:1px solid rgba(150,175,235,.16);background:#182039;color:inherit;font:inherit;text-align:left;cursor:pointer}
+ .rete b{flex:1;overflow-wrap:anywhere} .rete small{color:#9aa6c4;white-space:nowrap}
+ .rete.si{border-color:#f6b53d;background:#2a2418}
+ label{display:block;margin-top:14px;font-size:14px;color:#b9c2da}
+ input[type=text],input[type=password]{display:block;width:100%;margin-top:6px;padding:13px;border-radius:12px;border:1px solid rgba(150,175,235,.22);background:#0d1222;color:#fff;font:inherit}
+ .mostra{display:flex;align-items:center;gap:8px;margin-top:10px}
+ .grande{width:100%;margin-top:18px;padding:15px;border:0;border-radius:14px;background:linear-gradient(180deg,#ffd784,#f6b53d);color:#231903;font:inherit;font-weight:800;cursor:pointer}
+ .grande:disabled{opacity:.5}
+ .altra{display:block;margin:6px auto 0;padding:10px;border:0;background:none;color:#8fb4ff;font:inherit;text-decoration:underline;cursor:pointer}
+ .avviso{margin:12px 0;padding:14px;border-radius:14px;background:#182039;line-height:1.5}
+ .avviso.errore{background:#3a1820;color:#ffc4cd}
+</style></head><body><main>
+<h1>RAPTOR <span>HUB</span></h1>
+<div id="scelta">
+ <h2>Scegli il Wi-Fi di casa</h2>
+ <p>Raptor Hub si collegherà a questa rete.</p>
+ <div id="esito" class="avviso errore" role="alert" hidden></div>
+ <div id="reti"></div>
+ <button type="button" class="altra" id="altra">La mia rete non è nell'elenco</button>
+ <form id="modulo">
+  <label id="riga-nome" hidden>Nome della rete<input type="text" id="nome" maxlength="32" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+  <label id="riga-pw">Password del Wi-Fi<input type="password" id="pw" maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+  <label class="mostra"><input type="checkbox" id="mostra"> Mostra la password</label>
+  <button class="grande" id="collega">Collega</button>
+ </form>
+</div>
+<div id="dopo" hidden></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let scelta = null, aMano = false, dati = {nome:"raptorhub", porta:60000};
+function el(tag, testo, classe){const e = document.createElement(tag); if(testo) e.textContent = testo; if(classe) e.className = classe; return e}
+function forza(s){return s>=65 ? "segnale forte" : s>=40 ? "segnale medio" : "segnale debole"}
+function adatta(){
+  $("#riga-nome").hidden = !aMano;
+  $("#riga-pw").hidden = !aMano && !!scelta && scelta.aperta;
+  $("#altra").textContent = aMano ? "Torna all'elenco" : "La mia rete non è nell'elenco";
+  $("#reti").hidden = aMano;
+}
+function elenco(reti){
+  $("#reti").replaceChildren(...reti.map(r => {
+    const b = el("button","","rete"); b.type = "button";
+    b.append(el("b",r.nome), el("small",(r.aperta?"senza password · ":"")+forza(r.segnale)));
+    b.onclick = () => {scelta = r; for(const x of $("#reti").children) x.classList.toggle("si", x===b); adatta(); if(!r.aperta) $("#pw").focus()};
+    return b;
+  }));
+  if(!reti.length){aMano = true; adatta(); $("#altra").hidden = true}
+}
+function messaggio(testo){$("#esito").textContent = testo; $("#esito").hidden = !testo}
+$("#altra").onclick = () => {aMano = !aMano; adatta()};
+$("#mostra").onchange = e => $("#pw").type = e.target.checked ? "text" : "password";
+$("#modulo").onsubmit = async e => {
+  e.preventDefault();
+  const rete = aMano ? $("#nome").value : scelta ? scelta.nome : "";
+  const pw = !aMano && scelta && scelta.aperta ? "" : $("#pw").value;
+  if(!rete){messaggio(aMano ? "Scrivi il nome della rete." : "Tocca la tua rete nell'elenco."); return}
+  if(pw && pw.length<8){messaggio("La password del Wi-Fi ha almeno 8 caratteri."); return}
+  $("#collega").disabled = true; messaggio("");
+  try{
+    const r = await fetch("/api/wificasa/collega",{method:"POST",headers:{"Content-Type":"application/json","X-Casa":"1"},body:JSON.stringify({rete:rete, password:pw, nascosta:aMano})});
+    if(!r.ok){const j = await r.json().catch(()=>({})); messaggio(j.detail || "Non riuscito"); $("#collega").disabled = false; return}
+  }catch(x){messaggio("Raptor Hub non risponde: controlla di essere ancora sulla sua rete."); $("#collega").disabled = false; return}
+  const dove = "http://"+dati.nome.toLowerCase()+".local:"+dati.porta;
+  $("#scelta").hidden = true;
+  const d = $("#dopo"); d.hidden = false;
+  d.replaceChildren(el("h2","Mi sto collegando a «"+rete+"»"),
+    el("p","La rete di Raptor Hub ora sparisce: è normale."),
+    el("div","1. Collega il telefono al Wi-Fi «"+rete+"».","avviso"),
+    el("div","2. Apri l'app Raptor Hub, oppure il browser su "+dove,"avviso"),
+    el("p","Se invece entro un paio di minuti ricompare la rete di Raptor Hub, il collegamento non è riuscito: ricollegati e riprova."));
+};
+(async () => {
+  try{dati = await (await fetch("/api/wificasa",{cache:"no-store"})).json()}catch(x){messaggio("Raptor Hub non risponde: ricarica la pagina."); return}
+  if(!dati.pronto){messaggio("Su Raptor Hub il Wi-Fi non è ancora abilitato: va rilanciato abilita-sistema.sh."); $("#modulo").hidden = true; return}
+  if(dati.stato && dati.stato.fase==="errore") messaggio((dati.stato.rete ? "«"+dati.stato.rete+"»: " : "")+dati.stato.messaggio);
+  elenco(dati.reti || []); adatta();
+})();
 </script></body></html>"""
 
 
@@ -18232,6 +18479,105 @@ async function paginaRete(){
   }));
   f.append(el("h3","Come ottenere l'indirizzo"), scelta, campi, nota, t);
   radice.append(f);
+  cartaWifi(radice);
+}
+
+async function cartaWifi(radice){
+  const casa = el("div","","riquadro"), propria = el("div","","riquadro");
+  casa.id = "wifi-casa"; propria.id = "wifi-propria";
+  radice.append(casa, propria);
+  const leggiStato = async () => (await fetch("/api/wificasa",{cache:"no-store"})).json();
+  let w;
+  try{w = await leggiStato()}catch(e){casa.remove(); propria.remove(); return}
+  if(!w.scheda){casa.remove(); propria.remove(); return}
+  casa.append(el("h3","Wi-Fi di casa"));
+  if(!w.pronto){
+    casa.append(el("div","Per usare il Wi-Fi rilancia una volta le funzioni di sistema. In PuTTY scrivi:"), el("pre","cd /home/admin && sudo bash abilita-sistema.sh"));
+    propria.remove(); return;
+  }
+  casa.append(el("div", w.collegata ? "Raptor Hub è collegato al Wi-Fi «"+w.collegata+"»." : "Raptor Hub non è collegato a una rete Wi-Fi."));
+  const ultimo = w.stato && w.stato.fase==="errore" && w.stato.rete && Date.now()/1000-w.stato.quando<900;
+  if(ultimo) casa.append(el("div","Ultimo tentativo con «"+w.stato.rete+"»: "+w.stato.messaggio,"muto"));
+  const area = el("div"), t0 = el("div","","azioni");
+  const cambia = bottone(w.collegata?"Cambia rete Wi-Fi":"Collega al Wi-Fi","giallo",apri);
+  t0.append(cambia); casa.append(t0, area);
+
+  async function apri(){
+    ultimoTasto = null;          // cercare non e un comando: niente «Fatto» sul tasto
+    cambia.disabled = true; area.style.marginTop = "12px";
+    area.replaceChildren(el("div","Cerco le reti…","muto"));
+    let reti = [];
+    try{const r = await invia("/api/wificasa/cerca"); const j = await r.json(); if(!r.ok) throw new Error(j.detail); reti = j.reti}
+    catch(e){area.replaceChildren(el("div",e.message||"Ricerca non riuscita","muto")); cambia.disabled = false; return}
+    cambia.disabled = false;
+    let scelta = null, aMano = !reti.length;
+    const griglia = el("div","","scelta-ip"), nome = el("input"), pw = el("input"), modulo = el("div","","modulo");
+    pw.type = "password"; pw.autocomplete = "off"; nome.maxLength = 32; pw.maxLength = 64;
+    const rigaNome = campo("Nome della rete",nome), rigaPw = campo("Password del Wi-Fi",pw);
+    modulo.append(rigaNome, rigaPw);
+    const tasti = reti.map(r => {
+      const b = el("button","","opzione"); b.type = "button";
+      b.append(el("b",r.nome), el("span",(r.aperta?"senza password · ":"")+(r.segnale>=65?"segnale forte":r.segnale>=40?"segnale medio":"segnale debole")));
+      b.onclick = () => {scelta = r; aMano = false; adatta(); if(!r.aperta) pw.focus()};
+      griglia.append(b); return [b,r];
+    });
+    const altra = bottone("Rete non in elenco","",()=>{aMano = true; scelta = null; adatta(); nome.focus()});
+    const vai = bottone("Collega","giallo",async()=>{
+      const rete = aMano ? nome.value : scelta ? scelta.nome : "";
+      const segreto = !aMano && scelta && scelta.aperta ? "" : pw.value;
+      if(!rete){avvisa("Wi-Fi", aMano?"Scrivi il nome della rete.":"Tocca la rete nell'elenco."); return}
+      if(segreto && segreto.length<8){avvisa("Wi-Fi","La password del Wi-Fi ha almeno 8 caratteri."); return}
+      if(!await finestrella({titolo:"Collega a «"+rete+"»", pericolo:true, ok:"Collega",
+          testo:"Se ora usi Raptor Hub attraverso il Wi-Fi, questa pagina si scollega. Se il collegamento non riesce resta la rete di prima."})) return;
+      if(!await chiedi("/api/wificasa/collega",{rete:rete, password:segreto, nascosta:aMano},"Wi-Fi")) return;
+      attendi(rete);
+    });
+    const t = el("div","","azioni"); t.append(vai, altra);
+    const adatta = () => {
+      for(const [b,r] of tasti) b.classList.toggle("on", r===scelta);
+      rigaNome.hidden = !aMano; rigaPw.hidden = !aMano && !!scelta && scelta.aperta;
+      modulo.hidden = !aMano && !scelta;
+    };
+    adatta();
+    area.replaceChildren(griglia, modulo, t);
+  }
+
+  function attendi(rete){
+    const dove = "http://"+w.nome.toLowerCase()+".local:"+w.porta;
+    const nota = el("div","Mi collego a «"+rete+"»… Se la pagina non risponde più, collega il telefono a quella rete e apri "+dove,"muto");
+    area.replaceChildren(nota); cambia.disabled = true;
+    const inizio = Date.now();
+    const giro = setInterval(async()=>{
+      if(!nota.isConnected || Date.now()-inizio>150000){clearInterval(giro); return}
+      let x;
+      try{x = await leggiStato()}catch(e){return}
+      if(!x.stato || x.stato.fase==="collego") return;
+      clearInterval(giro);
+      avvisa("Wi-Fi", x.stato.fase==="ok" ? "Collegato a «"+rete+"»"+(x.stato.messaggio?" con indirizzo "+x.stato.messaggio:"")+"." : x.stato.messaggio);
+      vaiA("rete");
+    }, 3000);
+  }
+
+  propria.append(el("h3","Rete di Raptor Hub"),
+    el("div","Si accende da sola quando Raptor Hub resta senza rete per un paio di minuti. Ti colleghi col telefono e scegli il Wi-Fi di casa."));
+  const griglia = el("div","","tessere");
+  griglia.append(tessera("Nome della rete",w.nome_ap), tessera("Password",w.di_fabbrica?"12345678 (di fabbrica)":"quella scelta da te"));
+  const t = el("div","","azioni");
+  t.append(bottone("Cambia password","",async()=>{
+    const p = await finestrella({titolo:"Password della rete di Raptor Hub", testo:"Da 8 a 63 caratteri, senza lettere accentate. Segnala: serve per collegarti quando Raptor Hub è senza rete.", valore:"", ok:"Salva"});
+    if(!p) return;
+    if(await chiedi("/api/wificasa/password",{password:p},"Rete di Raptor Hub")){await avvisa("Rete di Raptor Hub","Password cambiata."); vaiA("rete")}
+  }));
+  if(w.accesa){
+    propria.append(el("div","Adesso è accesa.","muto"));
+    t.append(bottone("Spegni la rete","giallo",async()=>{if(await chiedi("/api/wificasa/spegni",{},"Rete di Raptor Hub")) setTimeout(()=>{if(pagina==="rete") vaiA("rete")},6000)}));
+  }else t.append(bottone("Provala adesso (10 minuti)","",async()=>{
+    if(!await finestrella({titolo:"Accendi la rete di Raptor Hub", pericolo:!!w.collegata, ok:"Accendi",
+        testo:"Resta accesa 10 minuti, poi si spegne da sola. "+(w.collegata?"Il Wi-Fi di casa si scollega per tutto quel tempo: fallo solo se hai il cavo LAN collegato.":"Il cavo LAN può restare collegato.")})) return;
+    if(!await chiedi("/api/wificasa/prova",{},"Rete di Raptor Hub")) return;
+    setTimeout(()=>{if(pagina==="rete") vaiA("rete")},9000);
+  }));
+  propria.append(griglia, t);
 }
 
 let ticchettio = null;
@@ -20609,6 +20955,7 @@ if __name__ == "__main__":
     separa_scelte()
     threading.Thread(target=segui_email, daemon=True).start()
     threading.Thread(target=segui_inverter, daemon=True).start()
+    threading.Thread(target=segui_wifi, daemon=True).start()
     threading.Thread(target=segui_allarmi, daemon=True).start()
     threading.Thread(target=segui_allarme, daemon=True).start()
     threading.Thread(target=segui_termostato, daemon=True).start()

@@ -52,6 +52,16 @@ Per lo **schermo touch HDMI** il comando da lanciare è scritto nel pannello, in
 Per il monitor **DSI** il comando finisce con `--installa-schermo --dsi`: va lanciato solo con il monitor collegato, poi si riavvia (`sudo reboot`). Per annullare: `--senza-dsi`.
 Lo stesso comando mette anche il logo al posto delle scritte di Linux all'accensione, al riavvio e allo spegnimento (poi `sudo reboot`); con `--avvio-normale` in fondo tornano le scritte.
 
+## Wi-Fi e prima installazione senza cavo
+
+Prepara la microSD a casa tua (passi 1-4). Quando la Raspberry si accende senza cavo LAN e senza una rete Wi-Fi che conosce:
+
+1. dopo un paio di minuti compare la rete **RaptorHub-XXXX**, password **12345678**;
+2. collegati col telefono: si apre la pagina di scelta del Wi-Fi (altrimenti apri `http://10.42.0.1:60000/wifi`);
+3. scegli la rete del cliente e scrivi la password. La rete RaptorHub sparisce e Raptor Hub entra in quella del cliente.
+
+Dalla rete RaptorHub si può solo scegliere il Wi-Fi, non usare il pannello. La password 12345678 è nota a chiunque legga qui: cambiala in **Impostazioni → Rete → Rete di Raptor Hub**. Nella stessa pagina c'è **Cambia rete Wi-Fi**; se il collegamento non riesce resta la rete di prima.
+
 ## App Android
 
 La vista del monitor a tutto schermo su telefono e tablet, in verticale e in orizzontale. Funziona con il Wi-Fi di casa e, fuori casa, con l'indirizzo di Tailscale.
