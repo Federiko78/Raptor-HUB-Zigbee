@@ -294,6 +294,10 @@ def comandi_uscita(nomi, scelte):
 
 def prepara_uscita(programma):
     """Dentro "cage", prima del browser: accende il monitor scelto, lo gira e ne regola la luce."""
+    # Il browser non parte se sul suo profilo e rimasto il blocco di quando il computer aveva un altro nome:
+    # il monitor resterebbe nero. Il profilo lo usa solo questo schermo, e adesso il browser non e ancora partito.
+    for nome in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        (Path.home() / ".casahub-schermo" / nome).unlink(missing_ok=True)
     scelte = scelte_file(programma)
     if scelte.get("uscita") == "dsi":
         imposta_luce(((scelte.get("uscite") or {}).get("dsi") or {}).get("luce", 80))
@@ -2211,10 +2215,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.60"
+VERSIONE = "0.2.61"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.61", [("corretto", "Il monitor poteva restare nero dopo il riavvio, se era cambiato il nome in rete (da «Tuya» a «raptorhub»).")]),
     ("0.2.60", [("migliorato", "Nuove schermate di accensione, riavvio e spegnimento, con la grafica dell'app: i simboli intorno all'occhio si accendono e si spengono."),
                 ("migliorato", "Sul monitor all'accensione si vedono dopo aver rilanciato abilita-sistema.sh (qualche minuto) e riavviato.")]),
     ("0.2.59", [("nuovo", "VPN: interruttore «Aggiornamento automatico di Tailscale», acceso di partenza, e numero di versione di Tailscale. Serve rilanciare abilita-sistema.sh."),
