@@ -823,6 +823,18 @@ case "$VECCHIO" in
     ;;
 esac
 
+# la schermata sul monitor all'accensione, al riavvio e allo spegnimento: se e quella di prima, si ridisegna
+TEMA=/usr/share/plymouth/themes/raptor/raptor.script
+PROGRAMMA="$(dirname "$(readlink -f "$0")")/casahub.py"
+if [ -f "$TEMA" ] && [ -f "$PROGRAMMA" ] && grep -q -- '--aggiorna-avvio' "$PROGRAMMA" && ! grep -qx '# disegno 2' "$TEMA"; then
+  echo "Aggiorno la schermata di avvio del monitor: ci vogliono alcuni minuti."
+  if python3 "$PROGRAMMA" --aggiorna-avvio; then
+    echo "Schermata di avvio aggiornata: si vede dal prossimo riavvio."
+  else
+    echo "Attenzione: non sono riuscito ad aggiornare la schermata di avvio."
+  fi
+fi
+
 if [ -f /etc/systemd/timesyncd.conf.d/casahub.conf ]; then
   echo "Impostazioni dell'orologio gia presenti: le lascio come sono."
 elif "$AIUTANTE" ntp ntp1.inrim.it ntp2.inrim.it; then
