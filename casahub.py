@@ -2215,10 +2215,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.61"
+VERSIONE = "0.2.62"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.62", [("nuovo", "Termostato sul monitor: nome e stato in alto, tasti − e + grandi ai lati, Programma, Manuale e Orari a destra; due stanze per riga."),
+                ("nuovo", "Termostato nell'app e sul monitor in verticale: tasti − e + grandi sotto il disegno, Programma, Manuale e Orari più staccati."),
+                ("migliorato", "In tutte le grafiche del termostato il colore segue la temperatura impostata: azzurro se bassa, arancio nel mezzo, rosso se alta."),
+                ("migliorato", "Colonna di calore: al posto del pallino c'è una barretta da prendere col dito.")]),
     ("0.2.61", [("corretto", "Il monitor poteva restare nero dopo il riavvio, se era cambiato il nome in rete (da «Tuya» a «raptorhub»).")]),
     ("0.2.60", [("migliorato", "Nuove schermate di accensione, riavvio e spegnimento, con la grafica dell'app: i simboli intorno all'occhio si accendono e si spengono."),
                 ("migliorato", "Sul monitor all'accensione si vedono dopo aver rilanciato abilita-sistema.sh (qualche minuto) e riavviato.")]),
@@ -14854,7 +14858,8 @@ html[data-app] .btn.associa.nome-centrale{display:flex!important}
 @media (prefers-reduced-motion:reduce){.manopola.q *{animation:none!important;transition:none!important}}
 /* colonna: un unico blocco verticale, tasti squadrati */
  .zona.st.st-colonna .frecce .btn,.zona.st.st-cifra .frecce .btn{border-radius:22px}
- .zona.st.st-colonna .frecce .btn:last-of-type{background:var(--tasto-caldo,#ff9a2e);color:#0a0d15;border-color:transparent}
+ html[data-termo="minimal"] .manopola.q-minimal .frecce{background:color-mix(in srgb,var(--tinta) 20%,#fff) !important}
+.zona.st.st-colonna .frecce .btn:last-of-type{background:var(--tinta,#ff9a2e);color:#0a0d15;border-color:transparent}
  .zona.st.st-cifra .frecce .btn{background:rgba(255,255,255,.14);border-color:transparent;color:#fff;width:104px} .zona.st.st-cifra .frecce .btn:last-of-type{background:#fff;color:#14161f}
  .zona.st.st-cifra .frecce{gap:12px}
  .zona.st.st-righello .manopola .frecce .btn{background:radial-gradient(circle at 35% 28%,#59606f,#262a33 70%);border:4px solid #2b2f38;color:#fff;box-shadow:0 10px 20px rgba(0,0,0,.5)}
@@ -15082,6 +15087,88 @@ html[data-app] .btn.associa.nome-centrale{display:flex!important}
  .anteprima.f-tessere i{border-radius:14px} .anteprima.f-tessere i:nth-child(2){background:#f6c21c}
  .anteprima.f-righe{flex-direction:column;gap:5px;padding:9px} .anteprima.f-righe i{border-left:5px solid #f0b90d}
  .anteprima.f-pannelli i{border-top:14px solid var(--pallino)}
+/* ---- scheda della stanza su app e monitor: D (tasti sotto) e F (− e + ai lati) ---- */
+ html[data-tocco] #zone[data-disp="D"]>.zona,html[data-tocco] #zone[data-disp="F"]>.zona{gap:6px;padding:16px;box-sizing:border-box}
+ html[data-tocco] #zone[data-disp] .zona .capo{flex-direction:row;justify-content:space-between;align-items:center;text-align:left;gap:8px;min-height:36px;width:100%}
+ html[data-tocco] #zone[data-disp] .zona .capo .nome{display:block;min-height:0;min-width:0;padding:0;margin:0;font-size:27px;line-height:1.35;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ html[data-tocco] #zone[data-disp] .zona .capo .stato-d{flex:none;white-space:nowrap;margin:0}
+ html[data-tocco] #zone[data-disp] .zona .sens,html[data-tocco] #zone[data-disp] .zona .collegati:not(:has(.ko)),
+ html[data-tocco] #zone[data-disp] .zona .collegati>:not(.ko),html[data-tocco] #zone[data-disp] .zona .piede:not(:has(.tardi)){display:none}
+ html[data-tocco] #zone[data-disp] .zona .manopola .frecce .btn{height:84px;min-height:84px;width:104px;min-width:0;flex:0 1 104px;border-radius:26px;font-size:50px;line-height:1;padding:0 0 6px}
+ html[data-tocco] #zone[data-disp] .zona .manopola.q-minimal .frecce .btn{width:84px;flex-basis:84px}
+ html[data-tocco] #zone[data-disp] .zona .manopola:not(.q) .binario,html[data-tocco] #zone[data-disp] .zona .manopola:not(.q) .pieno{stroke-width:30}
+ html[data-tocco] #zone[data-disp] .zona .manopola:not(.q) .pomello{r:23px;stroke-width:9px}
+ html[data-tocco] #zone[data-disp] .zona .modi .btn{min-width:0;border-radius:18px;font-size:14px;padding-left:4px;padding-right:4px}
+
+ html[data-tocco] #zone[data-disp="D"] .zona .manopola .frecce{width:100%;gap:clamp(10px,12%,44px);margin-top:14px;margin-bottom:0;justify-content:center;align-items:center;flex-wrap:nowrap}
+ html[data-tocco] #zone[data-disp="D"] .zona .modi{width:100%;flex-wrap:nowrap;gap:10px;margin-top:auto;padding-top:18px;border-top:1px solid var(--bordo-card)}
+ html[data-tocco] #zone[data-disp="D"] .zona .modi .btn{flex:1;min-height:64px}
+ html[data-tocco] #zone[data-disp="D"] .zona .manopola{margin-bottom:12px}
+ html[data-tocco] #zone[data-disp] .zona .manopola .ch-centro{min-width:80px}
+ html[data-tocco] #zone[data-disp] .zona .manopola .min-centro{min-width:110px}
+ /* con la temperatura scritta fra i due tasti, i tasti restano interi e un po piu piccoli */
+ @media (orientation:portrait),(min-height:641px){
+  html[data-tocco] #zone[data-disp="D"] .zona .manopola:has(.ch-centro) .frecce{max-width:340px;gap:10px;justify-content:space-between}
+  html[data-tocco] #zone[data-disp="D"] .zona .manopola:has(.ch-centro) .frecce .btn{width:82px;min-width:82px;flex:0 0 82px;border-radius:24px}
+  html[data-tocco] #zone[data-disp="D"] .zona .manopola.q-minimal .frecce{max-width:360px;gap:6px;padding:10px 8px;justify-content:space-between}
+  html[data-tocco] #zone[data-disp="D"] .zona .manopola.q-minimal .frecce .btn{width:64px;min-width:64px;flex:0 0 64px;height:80px;min-height:80px}
+ }
+ /* nell'app il disegno si regola sull'altezza: la scheda intera, tasti compresi, sta nello schermo */
+ @media (min-height:641px){html[data-app] #zone[data-disp="D"] .zona .manopola>svg{display:block;max-width:clamp(210px,calc(100vh - 575px),310px);margin-left:auto;margin-right:auto}}
+ @media (min-width:600px){html[data-app] #zone[data-disp="D"] .zona .capo .nome{font-size:21px} html[data-app] #zone[data-disp="D"] .zona .capo .stato-d{font-size:11px}}
+
+ html[data-tocco] #zone[data-disp="F"]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch;align-content:start}
+ html[data-tocco] #zone-finestra.pagine #zone[data-disp="F"]{row-gap:14px}
+ html[data-tocco] #zone[data-disp="F"]>.zona{width:auto;min-width:0;max-width:none;justify-self:stretch}
+ html[data-tocco] #zone[data-disp="F"]>.zona:only-child{grid-column:1/-1;justify-self:center;width:min(100%,760px)}
+ html[data-tocco] #zone[data-disp="F"]>.riquadro{grid-column:1/-1}
+ html[data-tocco] #zone[data-disp="F"] .corpo{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(126px,25%,196px);grid-template-rows:minmax(0,1fr);align-items:stretch}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola{grid-column:1;grid-row:1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) auto auto;align-items:center;column-gap:10px;width:100%;height:100%;min-height:0;max-width:none;margin:0}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>svg{grid-column:2;grid-row:1;width:100%;height:100%;min-height:0;max-width:none;margin:0}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>.frecce{display:contents}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>.frecce>.btn{width:clamp(56px,6vw,84px);flex:none;height:96px;grid-row:1/4}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>.frecce>.btn:first-of-type{grid-column:1}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>.frecce>.btn:last-of-type{grid-column:3}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>.frecce>:not(.btn){grid-column:2;grid-row:2;justify-self:center}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola>:not(svg):not(.frecce){grid-column:2;grid-row:3}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-centro{padding:4px 18px;border-radius:16px;background:color-mix(in srgb,var(--tinta) 20%,#fff)}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-caselle{margin-top:6px}
+ html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-casella{padding:4px;gap:2px}
+ html[data-tocco] #zone[data-disp="F"] .zona .corpo>.modi,html[data-tocco] #zone[data-disp="F"] .zona .corpo>.muto:not(.sens){grid-column:2;grid-row:1}
+ html[data-tocco] #zone[data-disp="F"] .zona .modi{flex-direction:column;flex-wrap:nowrap;justify-content:center;gap:12px;margin:0 0 0 12px;padding:0 0 0 14px;border-left:1px solid var(--bordo-card)}
+ html[data-tocco] #zone[data-disp="F"] .zona .modi .btn{width:100%;flex:1 1 0;min-height:48px;max-height:96px}
+ @media (max-height:900px){
+  html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-caselle{grid-template-columns:1fr;margin-top:4px}
+  html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-casella{flex-direction:row;justify-content:center;gap:8px}
+  html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-casella:last-child{display:none}
+  html[data-tocco] #zone[data-disp="F"] .zona .manopola.q-minimal .min-casella b{font-size:18px}
+ }
+ /* con un guasto basta l'avviso in alto (la targhetta direbbe la stessa cosa); sui monitor bassi e piu compatto */
+ html[data-tocco] #zone[data-disp="F"] .zona:has(>.guasto) .collegati{display:none}
+ @media (max-height:900px){
+  html[data-tocco] #zone[data-disp="F"] .zona>.guasto{font-size:12px;line-height:1.25;padding:5px 10px;margin:0;border-radius:9px}
+ }
+ /* monitor piccoli: tutto un poco piu stretto */
+ html[data-tocco].basso #zone[data-disp="F"]>.zona{padding:10px;gap:4px}
+ html[data-tocco].basso #zone[data-disp="F"] .zona .capo{min-height:28px}
+ html[data-tocco].basso #zone[data-disp="F"] .zona .capo .nome{font-size:22px}
+ html[data-tocco].basso #zone[data-disp="F"] .zona .manopola>.frecce>.btn{height:76px;min-height:76px;font-size:40px;border-radius:20px}
+ html[data-tocco].basso #zone[data-disp="F"] .zona .modi{gap:8px}
+ /* app col telefono di lato: lo spazio in altezza e poco */
+ @media (max-height:640px) and (orientation:landscape){
+  html[data-app] #zone[data-disp="D"] .zona{padding:8px;gap:3px}
+  html[data-app] #zone[data-disp="D"] .zona .capo{min-height:28px}
+  html[data-app] #zone[data-disp="D"] .zona .capo .nome{font-size:18px}
+  html[data-app] #zone[data-disp="D"] .zona .manopola{margin-bottom:6px}
+  html[data-app] #zone[data-disp="D"] .zona .manopola .frecce{margin-top:4px;gap:12px}
+  html[data-app] #zone[data-disp="D"] .zona .manopola .frecce .btn{height:50px;min-height:50px;flex-basis:72px;font-size:30px;border-radius:16px;padding-bottom:3px}
+  html[data-app] #zone[data-disp="D"] .zona .modi{padding-top:8px}
+  html[data-app] #zone[data-disp="D"] .zona .modi .btn{min-height:40px;border-radius:12px}
+ }
+ @media (max-height:380px) and (orientation:landscape){
+  html[data-app] #zone[data-disp="D"] .zona .manopola .frecce .btn{height:40px;min-height:40px;font-size:24px}
+  html[data-app] #zone[data-disp="D"] .zona .modi .btn{min-height:36px}
+ }
 </style></head><body>
 <div id="app">
 <nav><div class="logo" data-nome="__NOME__">__LOGO__</div></nav>
@@ -16609,11 +16696,13 @@ function impagina(){
   }
   tacche.hidden = altre.hidden = true;
   f.classList.remove("pagine"); f.style.height = l.style.height = l.style.transform = l.style.transition = "";
-  for(const c of carte) c.style.minHeight = "";
+  for(const c of carte) c.style.minHeight = c.style.height = "";
   for(const d of dial) d.style.maxWidth = "";
+  sfoglia.per = n;
   l.classList.remove("stretta");
   sfoglia.quante = 1; sfoglia.passi = [0];
   if(l.classList.contains("cz")){sfoglia.ora = 0; adattaCentrale(l); return}
+  if(l.dataset.disp==="F"){impaginaF(l, f, carte, tacche, altre); return}
   if(carte.length<=n || !l.offsetHeight){if(carte.length<=n) sfoglia.ora = 0; return}
   // si sfoglia solo se le righe hanno proprio n schede e una riga intera sta nello schermo
   if(carte[n-1].offsetTop!==carte[0].offsetTop || carte[n].offsetTop===carte[0].offsetTop) return;
@@ -16639,12 +16728,34 @@ function impagina(){
   tacche.hidden = altre.hidden = false;
   vaiStanze(sfoglia.ora);
 }
+// disposizione F: due stanze per riga e, se ci stanno, due righe per schermata
+function impaginaF(l, f, carte, tacche, altre){
+  if(!l.offsetHeight) return;
+  let cima = 0; for(let e=f; e; e=e.offsetParent) cima += e.offsetTop;
+  const scala = parseFloat(document.documentElement.style.zoom) || 1, barra = $("#barra-tocco");
+  const spazio = innerHeight/scala - cima - (barra && !barra.hidden ? barra.offsetHeight : 0);
+  const minima = 250, per = (spazio-28)/2 >= minima ? 2 : 1, sfoglio = Math.ceil(carte.length/2)>per;
+  const alta = Math.min(460, Math.floor((spazio - (sfoglio?34:14) - 14*(per-1))/per));
+  sfoglia.per = per*2;
+  if(alta<minima){sfoglia.ora = 0; return}      // schermo molto basso: si scorre come sempre
+  for(const c of carte) c.style.height = alta+"px";
+  // un avviso che non ci sta: le schede tornano alte quanto serve e si scorre
+  if(carte.some(c=>c.scrollHeight>c.clientHeight+2)){for(const c of carte) c.style.height = ""; sfoglia.ora = 0; return}
+  if(!sfoglio){sfoglia.ora = 0; return}
+  f.classList.add("pagine"); f.style.height = (per*alta+14*(per-1))+"px";
+  sfoglia.quante = Math.ceil(carte.length/sfoglia.per);
+  sfoglia.passi = Array.from({length:sfoglia.quante}, (_,p)=>carte[p*sfoglia.per].offsetTop - carte[0].offsetTop);
+  sfoglia.ora = Math.min(sfoglia.ora, sfoglia.quante-1);
+  if(tacche.childElementCount!==sfoglia.quante){tacche.replaceChildren(); for(let p=0;p<sfoglia.quante;p++) tacche.append(el("i"))}
+  tacche.hidden = altre.hidden = false;
+  vaiStanze(sfoglia.ora);
+}
 function vaiStanze(p, piano){
   const l = $("#zone"), riquadro = $("#zone-riquadro"); if(!l || !riquadro) return;
   sfoglia.ora = Math.max(0, Math.min(p, sfoglia.quante-1));
   l.style.transition = piano ? "transform .25s cubic-bezier(.2,.7,.3,1)" : "none";
   l.style.transform = "translate3d(0,"+(-sfoglia.passi[sfoglia.ora])+"px,0)";
-  const n = +document.documentElement.dataset.colonne || 4, carte = [...l.querySelectorAll(":scope > .zona")];
+  const n = sfoglia.per || 4, carte = [...l.querySelectorAll(":scope > .zona")];
   riquadro.querySelectorAll(".tacche i").forEach((x,i)=>x.classList.toggle("on", i===sfoglia.ora));
   const altre = riquadro.querySelector(".altre-stanze"); if(!altre) return;
   const avanti = sfoglia.ora<sfoglia.quante-1;
@@ -16958,7 +17069,13 @@ const SVG = (tipo, attr) => {const e = document.createElementNS("http://www.w3.o
 const giro = t => 135 + (Math.min(30,Math.max(5,t))-5)/25*270;     // 5..30 gradi su tre quarti di cerchio
 const punto = a => [150+120*Math.cos(a*Math.PI/180), 150+120*Math.sin(a*Math.PI/180)];
 const arco = (da, a) => "M "+punto(da)+" A 120 120 0 "+(a-da>180?1:0)+" 1 "+punto(a);
-const tinta = t => "hsl("+Math.round(210 - (Math.min(24,Math.max(15,t))-15)/9*190)+" 85% 50%)";   // dal blu all'arancio
+const SCALA_T = [[15,[56,182,255]],[18,[110,207,255]],[19.5,[255,194,58]],[21.5,[255,128,28]],[24,[240,50,35]]];   // dall'azzurro al rosso
+const mescolaT = (a,b,k) => a.map((x,i)=>Math.round(x+(b[i]-x)*k));
+const rgbT = t => {if(t<=SCALA_T[0][0]) return SCALA_T[0][1]; for(let i=1;i<SCALA_T.length;i++) if(t<=SCALA_T[i][0]){const [a,ca] = SCALA_T[i-1], [b,cb] = SCALA_T[i]; return mescolaT(ca,cb,(t-a)/(b-a))} return SCALA_T[SCALA_T.length-1][1]};
+const rgbS = c => "rgb("+c.join(",")+")";
+const tinta = t => rgbS(rgbT(t));
+const chiara = (t,k) => rgbS(mescolaT(rgbT(t),[255,255,255],k));
+const scura = (t,k) => rgbS(mescolaT(rgbT(t),[0,0,0],k));
 
 // ------- stili del termostato (Impostazioni → Aspetto): cambia solo il disegno, i comandi sono quelli di sempre
 const STILI_TERMO = [["attuale","Attuale"],["porcellana","Porcellana"],["arco","Grande arco"],["ghiera","Ghiera a tacche"],["sole","Sole"],["termometri","Termometri"],
@@ -17059,7 +17176,10 @@ function disegnoIride(z, attiva){
         if(a<=fin+.01) si += tratto; else no += tratto;
       }
       accese.setAttribute("d", si || "M0 0"); spente.setAttribute("d", no || "M0 0");
-      const [x,y] = polare(150,150,134,fin); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = c2;
+      const tre = [scura(v,.22), tinta(v), chiara(v,.45)];
+      s.querySelectorAll("linearGradient stop").forEach((e,i)=>e.setAttribute("stop-color",tre[i]));
+      s.querySelectorAll("text.q-a").forEach(e=>e.style.fill = chiara(v,.25));
+      const [x,y] = polare(150,150,134,fin); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = tinta(v);
       grande.textContent = gradi(v);
     },
     presa:(x,y,v) => sulPunto(x,y,polare(150,150,134,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
@@ -17095,23 +17215,29 @@ function disegnoSfera(z, attiva){
       const a = giro(v), [x,y] = polare(150,150,136,a);
       acqua.setAttribute("transform","translate(0,"+(212-(v-5)/25*186).toFixed(1)+")");
       fatto.setAttribute("d", a>135 ? arcoR(150,150,136,135,a) : "M0 0");
-      pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = c2;
+      pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = tinta(v);
       grande.textContent = gradi(v);
+      fatto.style.stroke = tinta(v);
+      acqua.querySelectorAll("path").forEach((p,i)=>p.style.fill = i ? tinta(v) : scura(v,.38));
+      const dietro = dentro.querySelector(":scope > rect"); if(dietro) dietro.style.fill = scura(v,.82);
     },
     presa:(x,y,v) => sulPunto(x,y,polare(150,150,136,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
 }
 
 function disegnoColonna(z, attiva){
   const s = tela(292, z), su = n => 262-(n-5)/25*232;
-  s.append(SVG("rect",{x:18,y:4,width:88,height:284,rx:44,fill:"#0d1322",stroke:"#26324f"}));
+  s.append(SVG("rect",{x:26,y:4,width:88,height:284,rx:44,fill:"#0d1322",stroke:"#26324f"}));
   const scala = ["#2f6bff","#22b8d6","#2fd6a0","#b6dc4a","#ffc23a","#ff8a1f","#ff4d2a"], tacche = [];
   const qui = z.temp===null ? null : Math.round(Math.min(30,Math.max(6,z.temp)));
   for(let n=6;n<=30;n++){
-    const r = SVG("rect",{x:n===qui?25:32, y:su(n)-3.5, width:n===qui?74:60, height:7, rx:3});
-    if(n===qui){r.setAttribute("stroke","#ffffff"); r.setAttribute("stroke-width",2); const t = SVG("title",{}); t.textContent = "Temperatura di adesso"; r.append(t)}
+    const r = SVG("rect",{x:40, y:su(n)-3.5, width:60, height:7, rx:3});
     s.append(r); tacche.push([n,r]);
   }
-  const pomello = SVG("circle",{cx:114,r:10,class:"q-pomello"}); if(attiva) s.append(pomello);
+    if(z.temp!==null){const y = su(Math.min(30,Math.max(5,z.temp))), t = SVG("path",{d:"M1 "+(y-8)+" L15 "+y+" L1 "+(y+8)+" Z",fill:"#ffffff"}), n = SVG("title",{}); n.textContent = "Temperatura di adesso"; t.append(n); s.append(t)}
+  const pomello = SVG("g",{class:"q-barretta"}), manico = SVG("rect",{x:34,y:-9,width:72,height:18,rx:9,fill:"#ffffff","stroke-width":3.5});
+  manico.style.filter = "drop-shadow(0 3px 7px rgba(0,0,0,.65))"; pomello.append(manico);
+  for(const x of [62,70,78]) pomello.append(SVG("line",{x1:x,x2:x,y1:-3.2,y2:3.2,stroke:"#66708a","stroke-width":2.5,"stroke-linecap":"round"}));
+  if(attiva) s.append(pomello);
   scritta(s,138,42,"impostata","q-m","start").style.fontSize = "15px";
   const grande = scritta(s,134,100,"","q-t","start"); grande.style.cssText = "font-size:54px;font-weight:300;letter-spacing:-2px";
   const righe = [["Ora", z.temp===null?"--":gradi(z.temp)], ["Umidità", umidScritta(z)||"--"], ["Calore", z.fiamma?"acceso":z.scalda?"in attesa":"spento"]];
@@ -17123,11 +17249,11 @@ function disegnoColonna(z, attiva){
   });
   fuoco(s, z, 266, 16, 1);
   return {s:s, mostra(v){
-      for(const [n,r] of tacche) r.setAttribute("fill", n<=Math.round(v) ? scala[Math.min(6,Math.floor((n-6)/25*7))] : "#1a2238");
-      pomello.setAttribute("cy",su(v)); pomello.style.stroke = scala[Math.min(6,Math.max(0,Math.floor((v-6)/25*7)))];
+      for(const [n,r] of tacche) r.setAttribute("fill", n<=Math.round(v) ? tinta(v>15 ? 15+(n-6)/Math.max(1,Math.round(v)-6)*(v-15) : v) : "#1a2238");
+      pomello.setAttribute("transform","translate(0,"+su(v).toFixed(1)+")"); manico.style.stroke = tinta(v);
       grande.textContent = gradi(v);
     },
-    presa:(x,y,v) => sulPunto(x,y,[114,su(v)]), leggi:(x,y) => 5+(262-y)/232*25};
+    presa:(x,y,v) => x<=136 && Math.abs(y-su(v))<=32, leggi:(x,y) => 5+(262-y)/232*25};
 }
 
 function disegnoCifra(z, attiva){
@@ -17155,7 +17281,10 @@ function disegnoCifra(z, attiva){
       const [a,b] = gradi(v).replace("°","").split(",");
       intero.textContent = a; decimo.textContent = ","+b;
       frase.textContent = z.temp===null ? "" : v-z.temp>.05 ? "mancano "+gradi(v-z.temp)+" per arrivarci" : "la stanza è già calda";
-      fatto.setAttribute("x2",su(v)); pomello.setAttribute("cx",su(v)); pomello.style.stroke = macchie[0];
+      fatto.setAttribute("x2",su(v)); pomello.setAttribute("cx",su(v)); pomello.style.stroke = tinta(v);
+      const tre = [tinta(v), scura(v,.38), chiara(v,.12)];
+      s.querySelectorAll("radialGradient").forEach((g,i)=>g.querySelectorAll("stop").forEach(e=>e.setAttribute("stop-color",tre[i%3])));
+      const dietro = dentro.querySelector(":scope > rect"); if(dietro) dietro.style.fill = scura(v,.8);
     },
     presa:(x,y,v) => Math.abs(y-264)<=30 && Math.abs(x-su(v))<=34, leggi:x => 5+(x-34)/232*25};
 }
@@ -17184,12 +17313,12 @@ function disegnoGiornata(z, attiva){
   for(const h of [0,6,12,18,24]) scritta(s,ax(h*60),244,String(h).padStart(2,"0"),"q-m").style.fontSize = "11px";
   const sotto = SVG("path",{fill:area}), linea = SVG("path",{fill:"none",stroke:colore,"stroke-width":2.8,"stroke-linejoin":"round"});
   s.append(sotto, linea);
-  if(punti.length>1) s.append(SVG("path",{d:"M"+punti.map(p=>ax(p[0]).toFixed(1)+" "+ay(p[1]).toFixed(1)).join(" L"),fill:"none",stroke:"#7fb8ff","stroke-width":2.4,"stroke-linejoin":"round","stroke-linecap":"round"}));
+  if(punti.length>1) s.append(SVG("path",{d:"M"+punti.map(p=>ax(p[0]).toFixed(1)+" "+ay(p[1]).toFixed(1)).join(" L"),fill:"none",stroke:"#e6eeff","stroke-width":2.4,"stroke-linejoin":"round","stroke-linecap":"round"}));
   s.append(SVG("line",{x1:ax(ora),x2:ax(ora),y1:88,y2:228,stroke:"#ffffff","stroke-width":1.4,"stroke-dasharray":"3 4"}));
   if(z.temp!==null) s.append(SVG("circle",{cx:ax(ora),cy:ay(z.temp),r:5,fill:"#ffffff"}));
   const pomello = SVG("circle",{cx:ax(ora),r:9,class:"q-pomello"}); if(attiva) s.append(pomello);
   if(!corta){
-    s.append(SVG("rect",{x:66,y:264,width:16,height:3,fill:colore}), SVG("rect",{x:178,y:264,width:16,height:3,fill:"#7fb8ff"}));
+    s.append(SVG("rect",{x:66,y:264,width:16,height:3,fill:colore,class:"g-leg"}), SVG("rect",{x:178,y:264,width:16,height:3,fill:"#e6eeff"}));
     scritta(s,88,270,"impostata","q-m","start").style.fontSize = "12px";
     scritta(s,200,270,"misurata","q-m","start").style.fontSize = "12px";
   }
@@ -17216,7 +17345,11 @@ function disegnoGiornata(z, attiva){
         d += " H"+ax(1440);
       }else d = "M"+ax(0)+" "+ay(v)+" H"+ax(1440);
       linea.setAttribute("d",d); sotto.setAttribute("d",d+" V224 H30 Z");
-      pomello.setAttribute("cy",ay(v)); pomello.style.stroke = colore;
+      pomello.setAttribute("cy",ay(v)); pomello.style.stroke = tinta(v);
+      linea.style.stroke = tinta(v); grande.style.fill = tinta(v);
+      s.querySelectorAll("linearGradient stop").forEach(e=>e.setAttribute("stop-color",tinta(v)));
+      s.querySelectorAll(".g-leg").forEach(e=>e.style.fill = tinta(v));
+      if(qui){const casella = qui.previousSibling.previousSibling; casella.style.stroke = tinta(v); casella.style.fill = scura(v,.82); qui.previousSibling.style.fill = chiara(v,.2)}
       grande.textContent = gradi(v); if(qui) qui.textContent = gradi(v);
     },
     presa:(x,y,v) => sulPunto(x,y,[ax(ora),ay(v)]), leggi:(x,y) => basso+(224-y)/130*(alto-basso)};
@@ -17244,12 +17377,14 @@ function disegnoRighello(z, attiva){
   finestra.append(nastro); s.append(finestra);
   const buio = sfumatura(s, "linearGradient", {x1:0,y1:0,x2:1,y2:0}, [[0,"#0d0a05",1],[.26,"#0d0a05",0],[.74,"#0d0a05",0],[1,"#0d0a05",1]]);
   s.append(SVG("rect",{x:6,y:147,width:288,height:101,fill:buio}),
-    SVG("rect",{x:148,y:146,width:4,height:102,fill:"#ff3b30",class:"q-lancetta"}));
+    SVG("rect",{x:148,y:146,width:4,height:102,fill:"#ffffff",class:"q-lancetta"}));
   fuoco(s, z, 264, 14, 1);
   let x0 = 0, v0 = 0;
   return {s:s, lato:true, mostra(v){
       nastro.style.transform = "translate("+(150-(v-5)*40)+"px,0px)";
       grande.textContent = gradi(v);
+      s.querySelectorAll("text.q-l").forEach(e=>e.style.fill = chiara(v,.18));
+      const righe = nastro.querySelectorAll(":scope > path"); righe[0].style.stroke = scura(v,.4); righe[1].style.stroke = tinta(v);
     },
     presa:(x,y,v) => {x0 = x; v0 = v; return y>=140}, leggi:x => v0-(x-x0)/40};
 }
@@ -17257,7 +17392,7 @@ function disegnoRighello(z, attiva){
 function disegnoQuadrante(z, attiva){
   const s = tela(290, z);
   const g = sfumatura(s, "linearGradient", {gradientUnits:"userSpaceOnUse",x1:26,y1:0,x2:274,y2:0},
-    [[0,"#1673ff"],[.22,"#63b4ff"],[.48,"#ffd9a8"],[.68,"#ff9433"],[1,"#ff5b12"]]);
+    [[0,"#1673ff"],[.22,"#63b4ff"],[.48,"#ffc23a"],[.68,"#ff801c"],[1,"#f03223"]]);
   s.append(SVG("path",{d:arcoR(150,150,126,135,405),fill:"none",stroke:g,"stroke-width":17,"stroke-linecap":"round"}));
   let tacche = "";
   for(let i=0;i<=36;i++){const a = 135+i*7.5; tacche += "M"+polare(150,150,110,a)+" L"+polare(150,150,i%6===0?100:105,a)+" "}
@@ -17273,7 +17408,8 @@ function disegnoQuadrante(z, attiva){
   if(umidScritta(z)) scritta(s,150,278,"Umidità "+umidScritta(z),"q-t").style.cssText = "font-size:16px;font-weight:700";
   return {s:s, mostra(v){
       const [x,y] = polare(150,150,126,giro(v)); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y); pomello.style.stroke = "#0a1830";
-      grande.textContent = gradi(v);
+      grande.textContent = gradi(v); grande.style.fill = tinta(v); pomello.style.fill = tinta(v); pomello.style.stroke = "#ffffff";
+      if(z.fiamma) s.querySelector('path[role="img"]').style.stroke = tinta(v);
     },
     presa:(x,y,v) => sulPunto(x,y,polare(150,150,126,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
 }
@@ -17290,7 +17426,7 @@ function disegnoMinimal(z, attiva){
   if(z.attuatori && z.attuatori.length) stato.append(...z.attuatori.map(etichettaAttuatore));
   else stato.append(el("span", z.fiamma?"acceso":z.scalda?"in attesa":"spento", "stato-d "+(caldo(z)?"allerta":"no")));
   sotto.append(umido, stato);
-  return {s:s, centro:centro, sotto:sotto, mostra(v){valore.textContent = gradi(v)}};
+  return {s:s, centro:centro, sotto:sotto, mostra(v){valore.textContent = gradi(v); valore.style.color = scura(v,.3)}};
 }
 
 // ------- i cinque stili chiari: scheda bianca e, su app e touchscreen, tutta la pagina del termostato
@@ -17315,7 +17451,7 @@ function disegnoPorcellana(z, attiva){
   const voluta = SVG("tspan",{}); voluta.style.cssText = "fill:#a8430c;font-weight:800"; riga.append("impostata ", voluta);
   if(umidScritta(z)) scritta(s,150,196,"umidità "+umidScritta(z),"q-m").style.fontSize = "15px";
   if(z.fiamma){
-    s.append(SVG("rect",{x:96,y:209,width:108,height:28,rx:14,fill:"#e8701f"}));
+    s.append(SVG("rect",{x:96,y:209,width:108,height:28,rx:14,fill:"#e8701f",class:"p-badge"}));
     fiammella(s,108,214,19,"#201004");
     const t = scritta(s,160,228,"Scalda","q-b"); t.style.cssText = "font-size:15px;font-weight:800;fill:#201004";
   }
@@ -17323,6 +17459,8 @@ function disegnoPorcellana(z, attiva){
       const a = giro(v), [x,y] = polare(150,150,r,a);
       pieno.setAttribute("d", a>a0 ? arcoR(150,150,r,a0,a) : ""); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y);
       voluta.textContent = gradi(v);
+      pieno.style.stroke = pomello.style.stroke = tinta(v); voluta.style.fill = scura(v,.32);
+      s.querySelectorAll(".p-badge").forEach(e=>e.style.fill = tinta(v));
     },
     presa:(x,y,v) => sulPunto(x,y,polare(150,150,r,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
 }
@@ -17344,6 +17482,8 @@ function disegnoArco(z, attiva){
       const a = ang(v), [x,y] = polare(150,cy,r,a);
       pieno.setAttribute("d", a>180 ? arcoR(150,cy,r,180,a) : ""); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y);
       m.b.textContent = gradiInteri(v);
+      pieno.style.stroke = pomello.style.stroke = tinta(v); m.b.style.color = scura(v,.28);
+      s.querySelectorAll(":scope > path[transform], :scope > text").forEach(e=>{if(e.hasAttribute("transform") || e.textContent==="Riscaldamento acceso") e.style.fill = scura(v,.22)});
     },
     presa:(x,y,v) => sulPunto(x,y,polare(150,cy,r,ang(v))),
     leggi:(x,y) => y>cy ? (x<150 ? 5 : 30) : 5+(Math.atan2(y-cy,x-150)*180/Math.PI+180)/180*25};
@@ -17368,17 +17508,19 @@ function disegnoGhiera(z, attiva){
         const scalda = t>=ora-.1 && t<=v && v>ora, sopra = t>v && t<=ora+.1 && ora>v, fatta = t<=Math.min(ora,v);
         const [x0,y0] = polare(150,150,scalda?112:124,a), [x1,y1] = polare(150,150,scalda?146:140,a);
         l.setAttribute("x1",x0); l.setAttribute("y1",y0); l.setAttribute("x2",x1); l.setAttribute("y2",y1);
-        l.setAttribute("stroke", scalda?"#d9480f":fatta?"#0f2747":sopra?"#7389a8":"#c3ccd9"); l.setAttribute("stroke-width", scalda?3.6:2.6);
+        l.setAttribute("stroke", scalda||t<=v?tinta(v):sopra?chiara(v,.5):"#c3ccd9"); l.setAttribute("stroke-width", scalda?3.6:2.6);
       });
       const [x,y] = polare(150,150,132,giro(v)); pomello.setAttribute("cx",x); pomello.setAttribute("cy",y);
       voluta.textContent = "impostata "+gradi(v);
+      pomello.style.stroke = tinta(v); voluta.previousSibling.style.fill = scura(v,.3);
+      s.querySelectorAll(":scope > path[transform]").forEach(e=>e.style.fill = tinta(v));
     },
     presa:(x,y,v) => sulPunto(x,y,polare(150,150,132,giro(v))), leggi:(x,y) => angoloDito(150,150,x,y)};
 }
 
 function disegnoSole(z, attiva){
   const s = tela(300, z), acceso = caldo(z);
-  s.append(SVG("circle",{cx:150,cy:150,r:148,fill:acceso?"#ffe3ae":"#eaf0f8"}), SVG("circle",{cx:150,cy:150,r:128,fill:acceso?"#ffb02e":"#d3dfee"}));
+  const alone = SVG("circle",{cx:150,cy:150,r:148}), disco = SVG("circle",{cx:150,cy:150,r:128}); s.append(alone, disco);
   const scuro = e => {e.style.fill = "#241705"; return e};
   if(z.fiamma) fiammella(s,139,42,30,"#8a2c00");
   scuro(scritta(s,150,96,"adesso","q-t")).style.fontSize = "16px";
@@ -17389,6 +17531,7 @@ function disegnoSole(z, attiva){
   return {s:s, centro:m.c, mostra(v){
       stato.textContent = z.fiamma ? "si scalda fino a "+gradiInteri(v) : z.scalda ? "in attesa di scaldare" : "riscaldamento spento";
       m.b.textContent = gradiInteri(v);
+      alone.style.fill = chiara(v,.65); disco.style.fill = chiara(v,.14);
     }};
 }
 
@@ -17396,12 +17539,13 @@ function disegnoTermometri(z, attiva){
   const s = tela(310, z), basso = 254, alta = 192, yy = t => basso-(Math.min(30,Math.max(5,t))-5)/25*alta, acceso = caldo(z);
   scritta(s,150,46,misurata(z),"q-t").style.cssText = "font-size:50px;font-weight:300;letter-spacing:-1px";
   s.append(SVG("rect",{x:122,y:basso-alta,width:56,height:alta,rx:28,fill:"#eaeff4"}));
-  if(z.temp!==null){const h = Math.max(56, basso-yy(z.temp)); s.append(SVG("rect",{x:122,y:basso-h,width:56,height:h,rx:28,fill:acceso?"#e8590c":"#0f8a7e"}))}
+  if(z.temp!==null){const h = Math.max(56, basso-yy(z.temp)); s.append(SVG("rect",{x:122,y:basso-h,width:56,height:h,rx:28,fill:acceso?"#e8590c":"#0f8a7e",class:"t-pieno"}))}
   const linea = SVG("line",{x1:96,x2:204,stroke:"#10243e","stroke-width":8,"stroke-linecap":"round",class:"pomello"}); if(attiva) s.append(linea);
   const stato = scritta(s,150,282,"","q-m"); stato.style.cssText = "font-size:17px;font-weight:800;fill:"+(acceso?"#b23f07":"#0b6b61");
   if(umidScritta(z)) scritta(s,150,304,"umidità "+umidScritta(z),"q-m").style.fontSize = "14px";
   return {s:s, mostra(v){
       linea.setAttribute("y1",yy(v)); linea.setAttribute("y2",yy(v));
+      s.querySelectorAll(".t-pieno").forEach(e=>e.style.fill = tinta(v)); stato.style.fill = scura(v,.32);
       stato.textContent = z.fiamma ? "scalda fino a "+gradiInteri(v) : z.scalda ? "in attesa, "+gradiInteri(v) : "a posto, "+gradiInteri(v);
     },
     presa:(x,y,v) => x>=84 && x<=216 && Math.abs(y-yy(v))<=26, leggi:(x,y) => 5+(basso-y)/alta*25};
@@ -17442,7 +17586,8 @@ function manopola(z, quale){
     if(Math.floor(v*2)!==scatto){scatto = Math.floor(v*2); if(window.raptorClick) raptorClick.tic()}
   };
   if(d.presa){
-    const posto = (cx, cy) => {const r = s.getBoundingClientRect(), k = 300/r.width; return [(cx-r.left)*k, (cy-r.top)*k]};
+    // il disegno puo stare in un riquadro di altra forma: si conta da dove e davvero disegnato
+    const posto = (cx, cy) => {const r = s.getBoundingClientRect(), b = s.viewBox.baseVal, k = Math.min(r.width/b.width, r.height/b.height); return [(cx-r.left-(r.width-b.width*k)/2)/k, (cy-r.top-(r.height-b.height*k)/2)/k]};
     const molla = () => {s.onpointermove = s.onpointerup = s.onpointercancel = null; dito = false};
     if(d.lato){          // scala che scorre di lato: in su e in giu si continua a scorrere la pagina
       s.classList.add("q-lato");
@@ -17577,11 +17722,18 @@ async function rinominaCentrale(){
   await mandaTermostato("/api/termostato/nome",{nome:nome.value});
 }
 
+// disposizione della scheda di una stanza: nell'app e sul monitor in verticale i tasti stanno sotto il disegno (D),
+// sul monitor in orizzontale − e + stanno ai lati e Programma, Manuale, Orari a destra (F). Da PC resta quella di sempre.
+const disposizione = () => {
+  if(!TOCCO) return "";
+  const d = document.documentElement;
+  return d.hasAttribute("data-app") || d.classList.contains("verticale") ? "D" : "F";
+};
 function cartaZona(z){
-  const t = dati.termostato, c = el("div","","zona"+(z.fiamma?" scalda":"")+classeTermo());
+  const t = dati.termostato, c = el("div","","zona"+(z.fiamma?" scalda":"")+classeTermo()), disp = disposizione();
   c.dataset.nome = z.nome; if(z.fiamma) c.dataset.fiamma = "1";
   const rotto = z.guasto.length > 0;
-  const [scritta, classe] = rotto ? ["Non risponde","ko"] : !z.buono ? ["Sensore in attesa","ko"] : z.gelo ? ["Antigelo in azione","allerta"] : !t.attivo ? ["Non attivo","no"]
+  const [scritta, classe] = rotto ? ["Non risponde","ko"] : !z.buono ? [TOCCO?"In attesa":"Sensore in attesa","ko"] : z.gelo ? ["Antigelo in azione","allerta"] : !t.attivo ? ["Non attivo","no"]
     : z.scalda && z.fiamma ? ["Riscalda","allerta"] : z.scalda && t.attesa ? ["Aprono le valvole","allerta"]
     : z.scalda && z.chiama && !t.caldaia.length ? ["Manca il relè caldaia","ko"] : z.scalda ? ["Contatto il relè…","no"] : !z.chiama && !z.attuatori.length ? ["Solo lettura","no"] : ["A temperatura","si"];
   const testa = el("div","","capo"), imposta = bottone("+","associa",()=>associa(z));
@@ -17592,13 +17744,15 @@ function cartaZona(z){
     const a = el("div","⚠ "+[...new Set(z.guasto)].join(", ")+" non risponde: il riscaldamento potrebbe non essere acceso. Controlla che sia alimentato.","guasto");
     a.setAttribute("role","alert"); c.append(a);
   }
-  c.append(manopola(rotto ? Object.assign({},z,{fiamma:false}) : z), el("div",z.nome_sensore,"muto"));
+  const corpo = disp==="F" ? el("div","","corpo") : c;
+  corpo.append(manopola(rotto ? Object.assign({},z,{fiamma:false}) : z), el("div",z.nome_sensore,"muto sens"));
+  if(corpo!==c) c.append(corpo);
   const chip = el("div","","azioni collegati");
   if(z.attuatori.length) chip.append(...z.attuatori.map(etichettaAttuatore));
   else chip.append(el("span",z.chiama ? "Nessuna valvola: accende solo la caldaia" : "Nessun dispositivo associato: non accende nulla","muto"));
   c.append(chip);
   const modi = z.segue ? null : tastiModo(z.id,z);
-  c.append(modi || el("div","Comanda "+t.casa.nome,"muto"));
+  corpo.append(modi || el("div","Comanda "+t.casa.nome,"muto"));
   const m = z.segue ? null : dalMonitor(z); if(m) c.append(m);
   const p = prossimoCambio(z); if(p) c.append(p);
   if(!z.segue && z.modo==="programma"){
@@ -17694,6 +17848,7 @@ function elencoZone(){
   testa.replaceChildren(g);
   const libere = t.centralizzato ? [] : t.liberi, comando = TOCCO && t.centralizzato;
   l.classList.toggle("cz", comando);
+  l.dataset.disp = comando ? "" : disposizione();
   if(comando){
     const stanze_ = sezioneStanze(t);
     l.classList.toggle("cz-sola", !stanze_);
