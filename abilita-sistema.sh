@@ -19,7 +19,7 @@ CONF_NTP = Path("/etc/systemd/timesyncd.conf.d/casahub.conf")
 QUESTO = "/usr/local/sbin/casahub-sistema"
 CAMPI = ("ipv4.method", "ipv4.addresses", "ipv4.gateway", "ipv4.dns")
 SECONDI = 180
-VERSIONE_AIUTANTE = 10
+VERSIONE_AIUTANTE = 11
 OGNI = ("15", "30", "60", "360")       # minuti fra due sincronizzazioni
 
 
@@ -30,6 +30,7 @@ def esegui(*comando, obbligatorio=True):
     return r.stdout.strip()
 
 
+SCELTA_AGGIORNA_VPN = Path("/etc/casahub-vpn-auto")   # l'aggiornamento automatico e gia stato scelto
 STATO_VPN = Path("/run/casahub-vpn.json")   # a che punto e l'installazione di Tailscale
 CHIAVE_VPN = Path("/usr/share/keyrings/tailscale-archive-keyring.gpg")
 FONTE_VPN = Path("/etc/apt/sources.list.d/tailscale.list")
@@ -62,6 +63,8 @@ def installa_vpn():
         r = subprocess.run(comando, capture_output=True, text=True, timeout=1800, env=ambiente)
         if r.returncode:
             raise RuntimeError((r.stderr or r.stdout).strip()[-200:])
+    if not subprocess.run(["tailscale", "set", "--auto-update"], capture_output=True, timeout=60).returncode:
+        SCELTA_AGGIORNA_VPN.touch()            # di partenza Tailscale si tiene aggiornato da solo
     nota_vpn("Tailscale installato.")
 
 
@@ -736,6 +739,9 @@ def main(argomenti):
         elif comando in ("vpn-giu", "vpn-esci"):
             esegui("systemctl", "stop", "casahub-vpn-su", obbligatorio=False)
             esegui("tailscale", "down" if comando == "vpn-giu" else "logout")
+        elif comando in ("vpn-auto-si", "vpn-auto-no"):
+            esegui("tailscale", "set", "--auto-update" if comando == "vpn-auto-si" else "--auto-update=false")
+            SCELTA_AGGIORNA_VPN.touch()
         else:
             sys.exit("comando sconosciuto")
     elif comando.startswith(("ap-", "casa-")) or comando == "portale":
@@ -784,6 +790,38 @@ rm -f "$PROVA"
 if ! command -v dnsmasq >/dev/null; then
   apt-get install -y dnsmasq-base || echo "Attenzione: manca dnsmasq-base: la rete di configurazione non si accendera."
 fi
+
+# Tailscale si tiene aggiornato da solo (una volta sola: poi vale la scelta fatta nel pannello)
+if command -v tailscale >/dev/null && [ ! -f /etc/casahub-vpn-auto ]; then
+  if tailscale set --auto-update >/dev/null 2>&1; then
+    touch /etc/casahub-vpn-auto
+    echo "Tailscale: aggiornamento automatico attivato."
+  else
+    echo "Attenzione: non sono riuscito ad attivare l'aggiornamento automatico di Tailscale."
+  fi
+fi
+
+# il nome in rete: quello delle prime installazioni diventa raptorhub (un nome scelto da te resta)
+VECCHIO="$(cat /etc/hostname 2>/dev/null || true)"
+case "$VECCHIO" in
+  [Tt]uya|raspberrypi)
+    hostnamectl set-hostname raptorhub
+    if grep -q '^127\.0\.1\.1' /etc/hosts; then
+      sed -i 's/^127\.0\.1\.1.*/127.0.1.1\traptorhub/' /etc/hosts
+    else
+      printf '127.0.1.1\traptorhub\n' >> /etc/hosts
+    fi
+    if [ -d /etc/cloud ]; then       # la preparazione della scheda (cloud-init) non deve rimettere il vecchio
+      mkdir -p /etc/cloud/cloud.cfg.d
+      echo 'preserve_hostname: true' > /etc/cloud/cloud.cfg.d/99-raptorhub.cfg
+      if [ -f /etc/cloud/templates/hosts.debian.tmpl ]; then
+        sed -i 's/^127\.0\.1\.1.*/127.0.1.1 raptorhub/' /etc/cloud/templates/hosts.debian.tmpl
+      fi
+    fi
+    systemctl restart avahi-daemon 2>/dev/null || true
+    echo "Nome in rete cambiato da $VECCHIO a raptorhub."
+    ;;
+esac
 
 if [ -f /etc/systemd/timesyncd.conf.d/casahub.conf ]; then
   echo "Impostazioni dell'orologio gia presenti: le lascio come sono."

@@ -1381,10 +1381,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 PORTA = 60000
-VERSIONE = "0.2.58"
+VERSIONE = "0.2.59"
 # Cosa cambia in ogni versione (la piu nuova in cima): il pannello lo legge dal file nuovo, senza eseguirlo,
 # e lo mostra prima di installare. Tipi: nuovo, migliorato, corretto.
 NOVITA = [
+    ("0.2.59", [("nuovo", "VPN: interruttore «Aggiornamento automatico di Tailscale», acceso di partenza, e numero di versione di Tailscale. Serve rilanciare abilita-sistema.sh."),
+                ("migliorato", "Rilanciando abilita-sistema.sh il nome in rete «Tuya» diventa «raptorhub».")]),
     ("0.2.58", [("nuovo", "Impostazioni → Rete: «Cambia rete Wi-Fi». Se la password è sbagliata resta la rete di prima. Serve una volta sola rilanciare abilita-sistema.sh."),
                 ("nuovo", "Senza cavo e senza Wi-Fi, dopo un paio di minuti Raptor Hub accende la sua rete «RaptorHub-…» (password 12345678, si può cambiare): ti colleghi col telefono e scegli il Wi-Fi di casa."),
                 ("migliorato", "Se il Wi-Fi di casa sparisce (per esempio dopo un blackout) Raptor Hub si ricollega da solo quando torna."),
@@ -11687,7 +11689,8 @@ def vpn_stato():
     info = {"abilitato": AIUTANTE.exists(), "pronto": aiutante_aggiornato(4), "installato": bool(shutil.which("tailscale")),
             "installando": leggi_comando("systemctl", "show", "-p", "ActiveState", "--value", "casahub-vpn-installa")
                            in ("active", "activating"),
-            "nota": leggi_json(Path("/run/casahub-vpn.json"), {}), "stato": "", "ip": "", "nome": "", "accesso": ""}
+            "nota": leggi_json(Path("/run/casahub-vpn.json"), {}), "stato": "", "ip": "", "nome": "", "accesso": "",
+            "versione": "", "aggiornamento": False, "pronto_aggiornamento": aiutante_aggiornato(11)}
     if not info["installato"]:
         return info
     try:
@@ -11701,7 +11704,13 @@ def vpn_stato():
     info.update(stato=dati.get("BackendState") or "",
                 ip=next((x for x in indirizzi if "." in x), ""),
                 nome=(io.get("DNSName") or "").rstrip("."),
-                accesso=accesso if accesso.startswith("https://login.tailscale.com/") else "")
+                accesso=accesso if accesso.startswith("https://login.tailscale.com/") else "",
+                versione=str(dati.get("Version") or "").split("-")[0])
+    try:        # la scelta dell'aggiornamento automatico sta nelle preferenze di Tailscale
+        r = subprocess.run(["tailscale", "debug", "prefs"], capture_output=True, text=True, timeout=10)
+        info["aggiornamento"] = bool((json.loads(r.stdout).get("AutoUpdate") or {}).get("Apply"))
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        info["aggiornamento"] = None                   # non si riesce a leggerla
     return info
 
 
@@ -11713,9 +11722,9 @@ def api_vpn():
 @app.post("/api/vpn/{comando}")
 def api_vpn_comando(comando: str, x_casa: str = Header(default="")):
     controlla_origine(x_casa)
-    if comando not in ("installa", "su", "giu", "esci"):
+    if comando not in ("installa", "su", "giu", "esci", "auto-si", "auto-no"):
         raise HTTPException(404, "comando sconosciuto")
-    if not aiutante_aggiornato(4):
+    if not aiutante_aggiornato(11 if comando.startswith("auto-") else 4):
         raise HTTPException(409, "Prima rilancia abilita-sistema.sh (vedi le istruzioni nella pagina)")
     sistema("vpn-" + comando)
     return {"ok": True}
@@ -20370,13 +20379,28 @@ function disegnaVpn(radice, v){
     }
   }
   a.append(tasti);
+  const agg = el("div","","riquadro");
+  if(v.installato && v.pronto){
+    agg.append(el("h3","Aggiornamento automatico di Tailscale"));
+    if(v.versione) agg.append(riga("Versione installata", v.versione));
+    if(!v.pronto_aggiornamento){
+      agg.append(el("p","Per sceglierlo da qui rilancia una volta le funzioni di sistema. Da PuTTY scrivi:"), el("code","cd /home/admin && sudo bash abilita-sistema.sh"));
+    }else if(v.aggiornamento===null){
+      agg.append(el("div","Non riesco a leggere da Tailscale se è acceso.","muto"));
+    }else{
+      const s = el("p"); s.append(el("span", v.aggiornamento?"Attivo":"Disattivato", "stato-d "+(v.aggiornamento?"si":"no")));
+      const t = el("div","","azioni");
+      t.append(v.aggiornamento ? comanda("Disattiva","","auto-no") : comanda("Attiva","giallo","auto-si"));
+      agg.append(s, el("div","Quando è attivo, Tailscale installa da solo le versioni nuove. Non subito: può passare qualche giorno dall'uscita.","muto"), t);
+    }
+  }
   const b = el("div","","riquadro"), passi = el("ol");
   for(const t of ["Premi Installa Tailscale, poi Attiva la VPN, e accedi con il tuo account.",
     "Sul telefono installa l'app Tailscale e accedi con lo stesso account.",
     "Con l'app attiva apri l'indirizzo scritto qui sopra: entri in Raptor Hub con la solita password.",
     "Nel sito di Tailscale, alla voce Machines, puoi scegliere Disable key expiry per il sistema: altrimenti dopo qualche mese chiede di accedere di nuovo."]) passi.append(el("li",t));
   b.append(el("h3","Come si usa"), passi);
-  radice.replaceChildren(a,b);
+  radice.replaceChildren(...[a, agg.childNodes.length ? agg : null, b].filter(Boolean));
 }
 
 function paginaManutenzione(){
